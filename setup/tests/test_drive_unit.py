@@ -4,15 +4,19 @@ No Google credentials or network requests are used.
 """
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from http.client import HTTPResponse, RemoteDisconnected
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httplib2
 from google.auth.credentials import AnonymousCredentials
 from googleapiclient.http import HttpRequest
 
@@ -87,6 +91,7 @@ class DriveCommitTransportTests(unittest.TestCase):
                 server._drive_commit_once(request)
         conn.request.assert_called_once()
         conn.getresponse.assert_called_once()
+        conn.close.assert_called()
 
     def test_commit_transport_returns_a_successful_response(self):
         conn = MagicMock()
@@ -129,10 +134,10 @@ class StagedDriveTests(unittest.TestCase):
             path.write_bytes(b"%PDF-example")
             d = MagicMock()
             req = d.files.return_value.create.return_value
-            req.execute.return_value = {
+            req.next_chunk.return_value = (None, {
                 "id": "file1", "createdTime": "2026-09-15T02:30:00Z",
                 "modifiedTime": "2026-09-15T02:30:00Z",
-            }
+            })
             with patch.object(server, "_svc", return_value=d), \
                     patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
                     patch.object(server, "_drive_allocate_file_id", return_value="allocated"):
@@ -445,6 +450,28 @@ class UnicodeAndDownloadTests(unittest.TestCase):
             publish_file.assert_called_once_with(temporary, target)
             self.assertEqual(target.read_bytes(), b"complete")
 
+    def test_publish_falls_back_when_hard_links_are_unsupported(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "download.txt"
+            target.write_bytes(b"existing")
+            temporary = target.with_suffix(".part")
+            temporary.write_bytes(b"complete")
+            with patch.object(server, "os", wraps=os) as platform_os:
+                platform_os.name = "posix"
+                platform_os.link.side_effect = OSError(errno.EOPNOTSUPP, "hard links unsupported")
+                if sys.platform in ("linux", "darwin"):
+                    published = server._drive_publish_download(temporary, target)
+                else:
+                    with patch.object(server, "_drive_rename_noreplace",
+                                      side_effect=os.rename, create=True) as rename:
+                        published = server._drive_publish_download(temporary, target)
+                    self.assertEqual(rename.call_count, 2)
+                platform_os.link.assert_called_once_with(temporary, target)
+            self.assertNotEqual(published, target)
+            self.assertEqual(target.read_bytes(), b"existing")
+            self.assertEqual(published.read_bytes(), b"complete")
+            self.assertFalse(temporary.exists())
+
     def test_download_does_not_overwrite_existing_local_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             metadata = {"id": "id1", "name": "report.txt", "mimeType": "text/plain",
@@ -755,8 +782,8 @@ class UploadIntegrityTests(unittest.TestCase):
             file_path.write_bytes(b"content")
             digest = hashlib.sha256(b"content").hexdigest()
             service = MagicMock()
-            service.files.return_value.create.return_value.execute.return_value = {
-                "id": "my-id", "sha256Checksum": digest}
+            service.files.return_value.create.return_value.next_chunk.return_value = (
+                None, {"id": "my-id", "sha256Checksum": digest})
             with patch.object(server, "_svc", return_value=service), \
                     patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
                     patch.object(server, "_drive_allocate_file_id", return_value="my-id"):
@@ -767,6 +794,74 @@ class UploadIntegrityTests(unittest.TestCase):
             self.assertTrue(result["result"]["sha256_verified"])
             media = service.files.return_value.create.call_args.kwargs["media_body"]
             self.assertTrue(media.stream().closed)
+
+    def test_resumable_upload_retries_errors_and_recovers_active_sessions(self):
+        lost = RemoteDisconnected("response lost after request")
+        start_uri = "https://drive.example/upload/files"
+        session_uri = "https://drive.example/session"
+        ready = (200, {"location": session_uri})
+        start = (start_uri, "POST", None)
+        chunk = (session_uri, "PUT", "bytes 0-7/8")
+        status = (session_uri, "PUT", "bytes */8")
+        rest = (session_uri, "PUT", "bytes 3-7/8")
+        cases = (
+            ("rate-limited initiation", [(429, {}), ready, (201, {})], [start, start, chunk]),
+            ("server error at initiation", [(503, {}), ready, (201, {})], [start, start, chunk]),
+            ("retry budget exhausted", [(429, {})] * 4, [start] * 4),
+            ("lost initiation response", [lost], [start]),
+            ("lost final response", [ready, lost, (200, {})], [start, chunk, status]),
+            ("status also disconnected", [ready, lost, lost, lost, lost],
+             [start, chunk, status, status, status]),
+            ("partial chunk", [ready, (503, {}), (308, {"range": "bytes=0-2"}), (201, {})],
+             [start, chunk, status, rest]),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sample.txt"
+            path.write_bytes(b"approved")
+            result = {"id": "reserved", "sha256Checksum": sha256_file(path)}
+            for name, responses, expected_requests in cases:
+                with self.subTest(name=name):
+                    transport = MagicMock()
+                    service = MagicMock()
+                    requests = []
+                    replies = iter(responses)
+
+                    def make_request(body, media_body, **_kwargs):
+                        self.assertEqual(body["id"], "reserved")
+                        return HttpRequest(transport, lambda _resp, data: json.loads(data), start_uri,
+                                           method="POST", body=json.dumps(body), resumable=media_body)
+
+                    def send(uri, method, headers, **_kwargs):
+                        requests.append((uri, method, headers.get("Content-Range")))
+                        reply = next(replies)
+                        if isinstance(reply, Exception):
+                            raise reply
+                        code, response_headers = reply
+                        content = result if uri == session_uri and code in (200, 201) else {}
+                        response = httplib2.Response({"status": str(code), **response_headers})
+                        return response, json.dumps(content).encode()
+
+                    service.files.return_value.create.side_effect = make_request
+                    transport.request.side_effect = send
+                    with patch.object(server, "_svc", return_value=service), \
+                            patch.object(server, "_drive_allocate_file_id", return_value="reserved"), \
+                            patch.object(server, "_DriveCommitHttp", return_value=transport), \
+                            patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
+                            patch.object(server.time, "sleep"):
+                        staged = server.google_drive_upload(str(path))
+                        if name == "retry budget exhausted":
+                            with self.assertRaises(server.HttpError) as error:
+                                server.google_write_commit(staged["operation_id"])
+                            self.assertEqual(error.exception.resp.status, 429)
+                        elif isinstance(responses[-1], Exception):
+                            with self.assertRaisesRegex(RuntimeError, "Inspect Drive file reserved"):
+                                server.google_write_commit(staged["operation_id"])
+                        else:
+                            applied = server.google_write_commit(staged["operation_id"])
+                            self.assertTrue(applied["result"]["sha256_verified"])
+                            self.assertEqual(applied["result"]["id"], "reserved")
+                    service.files.return_value.create.assert_called_once()
+                    self.assertEqual(requests, expected_requests)
 
     def test_upload_refuses_an_edit_during_the_parent_recheck(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -793,9 +888,8 @@ class UploadIntegrityTests(unittest.TestCase):
             path = Path(folder) / "sample.txt"
             path.write_bytes(b"approved")
             svc = MagicMock()
-            svc.files.return_value.create.return_value.execute.return_value = {
-                "id": "my-id", "sha256Checksum": "0" * 64,
-            }
+            svc.files.return_value.create.return_value.next_chunk.return_value = (
+                None, {"id": "my-id", "sha256Checksum": "0" * 64})
             with patch.object(server, "_svc", return_value=svc), \
                     patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
                     patch.object(server, "_drive_allocate_file_id", return_value="my-id"):
@@ -826,6 +920,36 @@ class UploadIntegrityTests(unittest.TestCase):
                 server.google_drive_download("f")
             self.assertFalse(list(Path(folder).iterdir()))
 
+
+    def test_download_keeps_verified_part_when_publish_fails(self):
+        import hashlib
+
+        content = b"verified bytes"
+        metadata = {"id": "f", "name": "x.bin", "mimeType": "application/octet-stream",
+                    "capabilities": {"canDownload": True},
+                    "sha256Checksum": hashlib.sha256(content).hexdigest()}
+
+        class DownloadStub:
+            def __init__(self, sink, request, chunksize):
+                self.sink = sink
+
+            def next_chunk(self, num_retries=0):
+                self.sink.write(content)
+                return None, True
+
+        with tempfile.TemporaryDirectory() as folder:
+            publish_call = "rename" if os.name == "nt" else "link"
+            with patch.object(server, "_drive_file", return_value=metadata), \
+                    patch.object(server, "_svc", return_value=MagicMock()), \
+                    patch.object(server, "MediaIoBaseDownload", DownloadStub), \
+                    patch.object(server, "DOWNLOAD_DIR", Path(folder)), \
+                    patch.object(os, publish_call, side_effect=OSError(errno.EIO, "publish failed")):
+                with self.assertRaisesRegex(RuntimeError, "Could not publish") as error:
+                    server.google_drive_download("f")
+            part, = Path(folder).iterdir()
+            self.assertIn(".part.", part.name)
+            self.assertIn(str(part), str(error.exception))
+            self.assertEqual(part.read_bytes(), content)
 
 
 class FinalDriveWorkflowTests(unittest.TestCase):
@@ -877,8 +1001,8 @@ class FinalDriveWorkflowTests(unittest.TestCase):
             local = Path(temp) / "new.pdf"
             local.write_bytes(b"new binary bytes")
             svc = MagicMock()
-            svc.files.return_value.update.return_value.execute.return_value = {
-                "id": "f", "sha256Checksum": digest}
+            svc.files.return_value.update.return_value.next_chunk.return_value = (
+                None, {"id": "f", "sha256Checksum": digest})
             with patch.object(server, "_drive_file", return_value=self._editable_binary()), \
                     patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
                     patch.object(server, "_svc", return_value=svc):
@@ -905,9 +1029,9 @@ class FinalDriveWorkflowTests(unittest.TestCase):
                 local.write_bytes(b"edited during transfer")
                 media = svc.files.return_value.update.call_args.kwargs["media_body"]
                 self.assertEqual(media.getbytes(0, media.size()), b"approved")
-                return {"id": "f", "sha256Checksum": "0" * 64}
+                return None, {"id": "f", "sha256Checksum": "0" * 64}
 
-            request.execute.side_effect = read_media
+            request.next_chunk.side_effect = read_media
             with patch.object(server, "_drive_file", return_value=self._editable_binary()), \
                     patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
                     patch.object(server, "_svc", return_value=svc):
@@ -933,14 +1057,30 @@ class FinalDriveWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             local = Path(temp) / "new.pdf"
             local.write_bytes(b"unchanged")
-            with patch.object(server, "_drive_file",
-                              side_effect=[self._editable_binary(),
-                                           self._editable_binary(version="4")]), \
-                    patch.object(server, "_svc", return_value=MagicMock()) as svc:
-                staged = server.google_drive_replace_content("f", str(local), True)
-                with self.assertRaisesRegex(RuntimeError, "Drive file content or metadata changed"):
-                    server.google_write_commit(staged["operation_id"])
-                svc.return_value.files.return_value.update.assert_not_called()
+            verified_media = server._drive_verified_media
+            for changed_during_snapshot in (False, True):
+                with self.subTest(changed_during_snapshot=changed_during_snapshot):
+                    remote = self._editable_binary()
+
+                    @contextmanager
+                    def prepare_snapshot(*args):
+                        with verified_media(*args) as media:
+                            if changed_during_snapshot:
+                                remote["version"] = "4"
+                            yield media
+
+                    service = MagicMock()
+                    update = service.files.return_value.update
+                    update.side_effect = AssertionError("stale replacement sent an update")
+                    with patch.object(server, "_drive_file", side_effect=lambda *_: remote.copy()), \
+                            patch.object(server, "_drive_verified_media", prepare_snapshot), \
+                            patch.object(server, "_svc", return_value=service):
+                        staged = server.google_drive_replace_content("f", str(local), True)
+                        if not changed_during_snapshot:
+                            remote["version"] = "4"
+                        with self.assertRaisesRegex(RuntimeError, "Drive file content or metadata changed"):
+                            server.google_write_commit(staged["operation_id"])
+                        update.assert_not_called()
 
     def test_revision_download_requires_keep_forever(self):
         file_meta = {

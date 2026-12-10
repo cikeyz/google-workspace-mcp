@@ -23,12 +23,14 @@ google_write_cancel(operation_id). Read tools are never gated.
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import io
 import json
 import os
 import random
 import secrets
+import sys
 import tempfile
 import threading
 import time
@@ -773,21 +775,52 @@ class _DriveCommitHttp(httplib2.Http):
     def _conn_request(self, conn, request_uri, method, body, headers):
         # httplib2 0.32.0 can replay a request after BadStatusLine even
         # when RETRIES is 1. Send once at the connection layer.
-        if conn.sock is None:
-            conn.connect()
-        conn.request(method, request_uri, body, headers)
-        response = conn.getresponse()
-        content = response.read()
+        try:
+            if conn.sock is None:
+                conn.connect()
+            conn.request(method, request_uri, body, headers)
+            response = conn.getresponse()
+            content = response.read()
+        except (OSError, HTTPException):
+            conn.close()
+            raise
         response = httplib2.Response(response)
         return response, httplib2._decompressContent(response, content, self.limit_kwargs)
 
 
-def _drive_commit_once(req, file_id: str = ""):
-    """Execute a Drive write without retrying ambiguous transport failures."""
+def _drive_upload_resumable(req, http):
+    """Retry explicit transient responses and recover chunks within their session."""
+    retries = 0
+    while True:
+        try:
+            _, result = req.next_chunk(http=http, num_retries=0)
+        except (OSError, HTTPException, httplib2.HttpLib2Error, HttpError) as exc:
+            if retries == 3:
+                raise
+            if isinstance(exc, HttpError):
+                status = exc.resp.status
+                if status != 429 and not 500 <= status < 600:
+                    raise
+            elif req.resumable_uri is None:
+                # An ambiguous initiation has no session to query.
+                raise
+            # After a failed chunk, next_chunk queries the session's byte range.
+            time.sleep(_retry_delay(exc, retries))
+            retries += 1
+        else:
+            if result is not None:
+                return result
+            retries = 0
+
+
+def _drive_commit_once(req, file_id: str = "", *, resumable: bool = False):
+    """Execute a Drive write without replaying an unconfirmed request."""
     transport = _DriveCommitHttp(timeout=_WRITE_TIMEOUT)
     transport.follow_redirects = False
     http = AuthorizedHttp(_get_creds(), http=transport)
     try:
+        if resumable:
+            return _drive_upload_resumable(req, http)
         return req.execute(http=http, num_retries=0)
     except (OSError, HTTPException, httplib2.HttpLib2Error, ValueError, HttpError) as exc:
         if isinstance(exc, HttpError) and exc.resp.status < 500:
@@ -873,20 +906,63 @@ def google_drive_get(file_id: str, full: bool = False) -> dict:
                "permissions(type,role,emailAddress)"), kind="read")
 
 
+def _drive_rename_noreplace(temp: Path, out: Path) -> None:
+    """Use the platform's exclusive rename on volumes without hard links."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(temp), os.fsencode(out)
+    try:
+        if sys.platform == "linux":
+            at_fdcwd, rename_noreplace = -100, 1
+            result = libc.renameat2(at_fdcwd, src, at_fdcwd, dst, rename_noreplace)
+        elif sys.platform == "darwin":
+            rename_excl = 0x00000004
+            result = libc.renamex_np(src, dst, rename_excl)
+        else:
+            raise AttributeError("no exclusive rename API for this platform")
+    except AttributeError as exc:
+        raise OSError(errno.ENOTSUP, "Atomic no-replace rename is unavailable") from exc
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), out)
+
+
 def _drive_publish_download(temp: Path, out: Path) -> Path:
     """Publish the completed file atomically without replacing an existing name."""
+    use_link = os.name != "nt"
+    rename = _drive_rename_noreplace if use_link else os.rename
     for attempt in range(10):
         candidate = (out if not attempt else
                      out.with_name(f"{out.stem}-{secrets.token_hex(6)}{out.suffix}"))
         try:
-            if os.name == "nt":
-                os.rename(temp, candidate)
-            else:
-                os.link(temp, candidate)
+            if use_link:
+                try:
+                    os.link(temp, candidate)
+                except OSError as exc:
+                    if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP,
+                                         errno.EXDEV, errno.ENOSYS):
+                        raise
+                    use_link = False
+            if not use_link:
+                rename(temp, candidate)
         except FileExistsError:
             continue
+        except OSError as exc:
+            raise RuntimeError(
+                f"Could not publish download. Completed data kept at {temp.absolute()}."
+            ) from exc
+        if use_link:
+            try:
+                temp.unlink()
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Download published at {candidate.absolute()}. "
+                    f"Could not remove temporary file at {temp.absolute()}."
+                ) from exc
         return candidate
-    raise RuntimeError("Could not allocate a unique local download filename.")
+    raise RuntimeError(
+        f"Could not allocate a unique download filename. Completed data kept at {temp.absolute()}.")
 
 
 @mcp.tool(title='Download Drive File', annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
@@ -931,9 +1007,10 @@ def google_drive_download(file_id: str, export_mime: str = "") -> dict:
         remote_sha256 = meta.get("sha256Checksum")
         if remote_sha256 and sha256_file(temp).lower() != remote_sha256.lower():
             raise RuntimeError("Downloaded bytes do not match Drive's SHA-256 checksum.")
-        out = _drive_publish_download(temp, out)
-    finally:
+    except BaseException:
         temp.unlink(missing_ok=True)
+        raise
+    out = _drive_publish_download(temp, out)
     return {"path": str(out), "name": name, "mimeType": mime,
             "size": out.stat().st_size, "exported": mime.startswith("application/vnd.google-apps"),
             "sha256_verified": bool(meta.get("sha256Checksum")) if not mime.startswith("application/vnd.google-apps") else None}
@@ -999,7 +1076,7 @@ def google_drive_upload(local_path: str, name: str = "", parent_folder_id: str =
         with _drive_verified_media(p, size, mtime_ns, digest, mime) as media:
             req = d.files().create(body=body, media_body=media,
                                    fields=_DRIVE_FIELDS, supportsAllDrives=True)
-            result = _drive_commit_once(req, allocated_id)
+            result = _drive_commit_once(req, allocated_id, resumable=True)
         _drive_verify_upload_checksum(result, digest, allocated_id)
         if timestamps:
             result["timestamp_verification"] = _drive_timestamp_verification(timestamps, result)
@@ -1531,19 +1608,19 @@ def google_drive_replace_content(file_id: str, local_path: str,
         latest_stat = path.stat()
         if latest_stat.st_size != size or latest_stat.st_mtime_ns != mtime_ns:
             raise RuntimeError("Local replacement changed since staging; stage again.")
-        latest = _drive_file(file_id, meta_fields)
-        _drive_live_file(latest, "canModifyContent")
-        if (_drive_snapshot(latest) != snapshot
-                or latest.get("sha256Checksum") != old_digest
-                or latest.get("mimeType") != mime):
-            raise RuntimeError("Drive file content or metadata changed since staging; stage again.")
 
     def apply():
         with _drive_verified_media(path, size, mtime_ns, digest, mime) as media:
+            latest = _drive_file(file_id, meta_fields)
+            _drive_live_file(latest, "canModifyContent")
+            if (_drive_snapshot(latest) != snapshot
+                    or latest.get("sha256Checksum") != old_digest
+                    or latest.get("mimeType") != mime):
+                raise RuntimeError("Drive file content or metadata changed since staging; stage again.")
             request = _svc("drive", "v3").files().update(
                 fileId=file_id, media_body=media, supportsAllDrives=True,
                 keepRevisionForever=keep_revision_forever, fields=_DRIVE_FIELDS)
-            result = _drive_commit_once(request, file_id)
+            result = _drive_commit_once(request, file_id, resumable=True)
         _drive_verify_upload_checksum(result, digest, file_id)
         result["replacement_file_id"] = file_id
         return result
@@ -1669,9 +1746,10 @@ def google_drive_revision_download(file_id: str, revision_id: str) -> dict:
                     digest.update(part)
             if digest.hexdigest().lower() != expected_md5.lower():
                 raise RuntimeError("Downloaded revision does not match the revision MD5 checksum.")
-        out = _drive_publish_download(temp, out)
-    finally:
+    except BaseException:
         temp.unlink(missing_ok=True)
+        raise
+    out = _drive_publish_download(temp, out)
     return {"file_id": file_id, "revision_id": revision_id, "path": str(out),
             "name": original_name, "mimeType": revision.get("mimeType") or mime,
             "size": out.stat().st_size, "keepForever": True,

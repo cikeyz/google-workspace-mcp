@@ -158,7 +158,9 @@ They should not be treated as implemented or production-verified.
   Drive may already have changed.
 - **Safer downloads:** sanitized, length-bounded, ID-prefixed names and
   unique temporary files. Downloads publish atomically to a new filename
-  once the transfer and any checksum verification succeed.
+  once the transfer and any checksum verification succeed. If the destination
+  volume cannot publish without replacing an existing name, the error reports
+  the path to the completed temporary file.
 - **Fail-closed capabilities:** missing/false capabilities do not authorize
   sharing, copying, trashing, editing, or adding folder children.
 - **Explicit public sharing:** passing no email now refuses to stage unless
@@ -188,9 +190,12 @@ They should not be treated as implemented or production-verified.
   characters, and report `text_chars_exact` to distinguish complete lengths
   from lower bounds when a download stops early.
 - Binary downloads and Google-native exports are distinct operations.
-- Creates, copies, sharing, comments and resumable media writes do not
-  resend requests after ambiguous transport failures. Inspect Drive before
-  re-staging. For a binary upload, look up the reserved file ID from the preview.
+- Creates, copies, sharing, comments and resumable upload initiation stop
+  on an ambiguous transport failure. Resumable uploads retry explicit HTTP
+  429 and 5xx responses with bounded backoff. An interrupted chunk queries
+  its existing session and resumes from the confirmed byte range. If the
+  outcome remains unknown, inspect Drive before re-staging. For a binary
+  upload, look up the reserved file ID from the preview.
 - Shared-drive permissions and capabilities depend on the account's role and
   organization policy; API parameters alone do not confer permissions.
 - The MCP is not a transactional database. Revalidation reduces stale
