@@ -18,8 +18,8 @@ Coverage:
    closed (HERMES_CRON_SESSION), TTL purge, staging cap.
 5. Audit file grows after commits.
 
-All created artifacts use the GW-TEST- prefix and are cleaned in the same run;
-a pre-clean pass trashes leftovers from previously failed runs.
+Created artifacts use the GW-TEST- prefix. Cleanup uses the IDs returned
+when creating the current run's fixtures.
 """
 import importlib.util
 import json
@@ -46,6 +46,7 @@ PREFIX = "GW-TEST-"
 def skipped(name, why):
     print(f"[SKIP] {name} -- {why}")
 
+sys.path.insert(0, str(CANON))
 spec = importlib.util.spec_from_file_location("gw_server", SERVER)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -184,16 +185,6 @@ try:
 except Exception as e:
     check("chat_spaces live", False, str(e)[:160])
     spaces = []
-
-# ---------------------------------------------------------------- 3. pre-clean leftovers
-try:
-    leftovers = mod.google_drive_search(f"name contains '{PREFIX}'", 50)["items"]
-    for f in leftovers:
-        if not f.get("trashed"):
-            mod.google_write_commit(mod.google_drive_trash(f["id"])["operation_id"])
-    check("pre-clean GW-TEST leftovers", True, f"trashed {len(leftovers)} leftover(s)")
-except Exception as e:
-    check("pre-clean GW-TEST leftovers", False, str(e)[:160])
 
 # ---------------------------------------------------------------- 4. E2E write cycles
 stamp = str(int(time.time()))
@@ -504,9 +495,7 @@ try:
               mod.google_sheets_insert_dimension(sid, tab["sheetId"], "ROWS", 1, 2))
     n1 = mod.google_sheets_metadata(sid)["sheets"][0]["properties"]["gridProperties"]["rowCount"]
     check("insert_dimension verified", n1 == n0 + 1, f"{n0}->{n1}")
-    found = mod.google_drive_search(f"name contains '{PREFIX}DIM-{stamp}'", 5)["items"]
-    for f in found:
-        commit_ok(f"dim-seed {f['id'][:8]} trashed", mod.google_drive_trash(f["id"]))
+    commit_ok("dim-seed trashed", mod.google_drive_trash(sid))
 except Exception as e:
     check("sheets insert_dimension cycle", False, str(e)[:200])
 
@@ -574,9 +563,7 @@ try:
     commit_ok("slides_update committed",
               mod.google_slides_update(pid, [{"createSlide": {"insertionIndex": 1}}]))
     check("slides_update verified", mod.google_slides_get(pid)["slide_count"] == 2, "")
-    found = mod.google_drive_search(f"name contains '{PREFIX}SLDUPD-{stamp}'", 5)["items"]
-    for f in found:
-        commit_ok(f"sldupd-seed {f['id'][:8]} trashed", mod.google_drive_trash(f["id"]))
+    commit_ok("sldupd-seed trashed", mod.google_drive_trash(pid))
 except Exception as e:
     check("slides_update cycle", False, str(e)[:200])
 

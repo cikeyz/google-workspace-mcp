@@ -29,9 +29,11 @@ import json
 import os
 import random
 import secrets
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -39,13 +41,14 @@ import httplib2
 from filelock import FileLock
 from google_auth_httplib2 import AuthorizedHttp
 from html.parser import HTMLParser
+from http.client import HTTPException
 from mcp.server import MCPServer
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.discovery_cache.base import Cache
 from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
+from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 from mcp.types import ToolAnnotations
 
 mcp = MCPServer(
@@ -723,6 +726,10 @@ _DRIVE_LIST_FIELDS = (
     "capabilities(canDownload))"
 )
 _DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder"
+_DRIVE_PERMISSION_FIELDS = (
+    "id,type,role,emailAddress,displayName,domain,allowFileDiscovery,expirationTime,"
+    "permissionDetails(permissionType,role,inherited,inheritedFrom)"
+)
 
 
 def _drive_page_size(value: int) -> int:
@@ -762,14 +769,35 @@ def _drive_live_file(meta: dict, capability: str = "") -> None:
         raise RuntimeError(f"Drive denies {capability} on this file.")
 
 
-def _drive_commit_once(req):
-    """Never blindly retry non-idempotent create/copy/share requests.
+class _DriveCommitHttp(httplib2.Http):
+    def _conn_request(self, conn, request_uri, method, body, headers):
+        # httplib2 0.32.0 can replay a request after BadStatusLine even
+        # when RETRIES is 1. Send once at the connection layer.
+        if conn.sock is None:
+            conn.connect()
+        conn.request(method, request_uri, body, headers)
+        response = conn.getresponse()
+        content = response.read()
+        response = httplib2.Response(response)
+        return response, httplib2._decompressContent(response, content, self.limit_kwargs)
 
-    A timeout or even a server error after processing may leave a created
-    resource behind. The caller should inspect Drive before staging again.
-    """
-    http = AuthorizedHttp(_get_creds(), http=_shared_http(_WRITE_TIMEOUT))
-    return req.execute(http=http, num_retries=0)
+
+def _drive_commit_once(req, file_id: str = ""):
+    """Execute a Drive write without retrying ambiguous transport failures."""
+    transport = _DriveCommitHttp(timeout=_WRITE_TIMEOUT)
+    transport.follow_redirects = False
+    http = AuthorizedHttp(_get_creds(), http=transport)
+    try:
+        return req.execute(http=http, num_retries=0)
+    except (OSError, HTTPException, httplib2.HttpLib2Error, ValueError, HttpError) as exc:
+        if isinstance(exc, HttpError) and exc.resp.status < 500:
+            raise
+        target = f"Drive file {file_id}" if file_id else "Drive"
+        raise RuntimeError(
+            f"Drive write outcome is unknown. Inspect {target} before staging again."
+        ) from exc
+    finally:
+        transport.close()
 
 
 def _drive_allocate_file_id() -> str:
@@ -845,10 +873,26 @@ def google_drive_get(file_id: str, full: bool = False) -> dict:
                "permissions(type,role,emailAddress)"), kind="read")
 
 
+def _drive_publish_download(temp: Path, out: Path) -> Path:
+    """Publish the completed file atomically without replacing an existing name."""
+    for attempt in range(10):
+        candidate = (out if not attempt else
+                     out.with_name(f"{out.stem}-{secrets.token_hex(6)}{out.suffix}"))
+        try:
+            if os.name == "nt":
+                os.rename(temp, candidate)
+            else:
+                os.link(temp, candidate)
+        except FileExistsError:
+            continue
+        return candidate
+    raise RuntimeError("Could not allocate a unique local download filename.")
+
+
 @mcp.tool(title='Download Drive File', annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 def google_drive_download(file_id: str, export_mime: str = "") -> dict:
     """Download/export a Drive file to an ID-prefixed local path.
-    Download to a unique .part file and rename atomically only on success."""
+    Download to a unique .part file and publish atomically only on success."""
     from drive_safety import safe_drive_download_name
     d = _svc("drive", "v3")
     meta = _drive_file(file_id, "id,name,mimeType,trashed,sha256Checksum,capabilities(canDownload)")
@@ -887,32 +931,42 @@ def google_drive_download(file_id: str, export_mime: str = "") -> dict:
         remote_sha256 = meta.get("sha256Checksum")
         if remote_sha256 and sha256_file(temp).lower() != remote_sha256.lower():
             raise RuntimeError("Downloaded bytes do not match Drive's SHA-256 checksum.")
-        # Reserve a destination atomically so a repeated download cannot
-        # overwrite another local file. Only publish fully downloaded bytes.
-        reserved = False
-        for attempt in range(10):
-            candidate = (out if not attempt else
-                         out.with_name(f"{out.stem}-{secrets.token_hex(6)}{out.suffix}"))
-            try:
-                descriptor = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                os.close(descriptor)
-                out = candidate
-                reserved = True
-                break
-            except FileExistsError:
-                continue
-        if not reserved:
-            raise RuntimeError("Could not allocate a unique local download filename.")
-        try:
-            os.replace(temp, out)
-        except Exception:
-            out.unlink(missing_ok=True)
-            raise
+        out = _drive_publish_download(temp, out)
     finally:
         temp.unlink(missing_ok=True)
     return {"path": str(out), "name": name, "mimeType": mime,
             "size": out.stat().st_size, "exported": mime.startswith("application/vnd.google-apps"),
             "sha256_verified": bool(meta.get("sha256Checksum")) if not mime.startswith("application/vnd.google-apps") else None}
+
+
+@contextmanager
+def _drive_verified_media(path: Path, size: int, mtime_ns: int, expected: str, mime: str):
+    """Copy approved bytes to a private stream and keep it open through transfer."""
+    digest = hashlib.sha256()
+    with tempfile.TemporaryFile(mode="w+b") as snapshot:
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                snapshot.write(chunk)
+                digest.update(chunk)
+                if snapshot.tell() > size:
+                    break
+            stat = os.fstat(source.fileno())
+            if (stat.st_mtime_ns != mtime_ns or stat.st_size != size
+                    or snapshot.tell() != size or digest.hexdigest() != expected):
+                raise RuntimeError("Local file changed after staging; stage again.")
+        snapshot.seek(0)
+        yield MediaIoBaseUpload(snapshot, mimetype=mime, resumable=True,
+                                chunksize=8 * 1024 * 1024)
+
+
+def _drive_verify_upload_checksum(result: dict, expected: str, file_id: str) -> None:
+    remote = result.get("sha256Checksum")
+    if remote and remote.lower() != expected:
+        raise RuntimeError(
+            f"Drive SHA-256 checksum mismatch. Drive file {file_id} may already "
+            "have changed. Inspect it before staging again."
+        )
+    result["sha256_verified"] = True if remote else None
 
 
 @mcp.tool(title='Upload to Drive (staged)', annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
@@ -942,17 +996,13 @@ def google_drive_upload(local_path: str, name: str = "", parent_folder_id: str =
         if parent_folder_id:
             body["parents"] = [parent_folder_id]
         mime = mimetypes.guess_type(target_name)[0] or "application/octet-stream"
-        media = MediaFileUpload(str(p), mimetype=mime, resumable=True,
-                                chunksize=8 * 1024 * 1024)
-        req = d.files().create(body=body, media_body=media,
-                               fields=_DRIVE_FIELDS, supportsAllDrives=True)
-        result = None
-        while result is None:
-            _, result = req.next_chunk(num_retries=3)
+        with _drive_verified_media(p, size, mtime_ns, digest, mime) as media:
+            req = d.files().create(body=body, media_body=media,
+                                   fields=_DRIVE_FIELDS, supportsAllDrives=True)
+            result = _drive_commit_once(req, allocated_id)
+        _drive_verify_upload_checksum(result, digest, allocated_id)
         if timestamps:
             result["timestamp_verification"] = _drive_timestamp_verification(timestamps, result)
-        remote_hash = result.get("sha256Checksum")
-        result["sha256_verified"] = remote_hash.lower() == digest.lower() if remote_hash else None
         result["reserved_file_id"] = allocated_id
         return result
 
@@ -960,8 +1010,7 @@ def google_drive_upload(local_path: str, name: str = "", parent_folder_id: str =
         if not p.is_file():
             raise RuntimeError("Local file disappeared before commit; stage again.")
         current = p.stat()
-        if (current.st_size != size or current.st_mtime_ns != mtime_ns
-                or sha256_file(p) != digest):
+        if current.st_size != size or current.st_mtime_ns != mtime_ns:
             raise RuntimeError("Local file changed after staging; stage again.")
         if parent_folder_id:
             _drive_parent(parent_folder_id)
@@ -1021,21 +1070,7 @@ def google_drive_share(file_id: str, email: str = "", role: str = "reader",
     d = _svc("drive", "v3")
 
     def current_permissions():
-        permissions = []
-        token = ""
-        while True:
-            result = _exec(d.permissions().list(
-                fileId=file_id, supportsAllDrives=True, pageSize=100,
-                pageToken=token or None,
-                fields="nextPageToken,permissions(id,type,role,emailAddress)"),
-                kind="read")
-            permissions.extend(result.get("permissions", []))
-            if len(permissions) > 2000:
-                raise RuntimeError("Permission list exceeds safety cap of 2000 entries.")
-            token = result.get("nextPageToken") or ""
-            if not token:
-                break
-        return sorted(permissions, key=lambda entry: entry.get("id", ""))
+        return sorted(_drive_list_permissions(d, file_id), key=lambda entry: entry.get("id", ""))
 
     existing = current_permissions()
 
@@ -1043,8 +1078,10 @@ def google_drive_share(file_id: str, email: str = "", role: str = "reader",
         body = {"role": role, "type": "user" if email else "anyone"}
         if email:
             body["emailAddress"] = email
+        else:
+            body["allowFileDiscovery"] = False
         return _drive_commit_once(d.permissions().create(
-            fileId=file_id, body=body, fields="id,type,role,emailAddress",
+            fileId=file_id, body=body, fields=_DRIVE_PERMISSION_FIELDS,
             supportsAllDrives=True))
 
     def revalidate():
@@ -1057,7 +1094,8 @@ def google_drive_share(file_id: str, email: str = "", role: str = "reader",
                    "anyone_with_link_acknowledged": anyone_with_link_acknowledged},
                   apply, ["file is available", "sharing target explicitly approved"],
                   {"file_id": file_id, "new_permission": {
-                      "type": "user" if email else "anyone", "email": email, "role": role},
+                      "type": "user" if email else "anyone", "email": email, "role": role,
+                      **({} if email else {"allowFileDiscovery": False})},
                    "danger": "PUBLIC LINK ACCESS" if not email else "",
                    "current_permissions": existing}, revalidate)
 
@@ -1284,6 +1322,10 @@ def google_drive_permission_remove(file_id: str, permission_id: str,
     matched = next((p for p in initial if p.get("id") == permission_id), None)
     if not matched:
         raise RuntimeError("Permission is not present on this file.")
+    details = matched.get("permissionDetails") or []
+    inherited = [detail for detail in details if detail.get("inherited") is True]
+    if inherited and not any(detail.get("inherited") is False for detail in details):
+        raise RuntimeError("This permission is inherited. Manage access at its source.")
     if matched.get("role") in {"owner", "organizer", "fileOrganizer"}:
         raise RuntimeError("Removing privileged owner/organizer roles is not supported.")
     snap = _drive_snapshot(file_meta)
@@ -1299,14 +1341,16 @@ def google_drive_permission_remove(file_id: str, permission_id: str,
     def apply():
         _drive_commit_once(_svc("drive", "v3").permissions().delete(
             fileId=file_id, permissionId=permission_id, supportsAllDrives=True))
-        return {"file_id": file_id, "permission_id": permission_id, "removed": True}
+        return {"file_id": file_id, "permission_id": permission_id, "removed": True,
+                "inherited_access_remaining": inherited}
 
     return _stage("google_drive_permission_remove",
                   {"file_id": file_id, "permission_id": permission_id,
                    "removal_acknowledged": True}, apply,
                   ["file share capability verified", "non-owner role",
                    "explicit removal approval"],
-                  {"file_id": file_id, "remove_permission": matched}, revalidate)
+                  {"file_id": file_id, "remove_permission": matched,
+                   "inherited_access_remaining": inherited}, revalidate)
 
 
 @mcp.tool(title='Edit Drive File Metadata (staged)', annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
@@ -1333,17 +1377,29 @@ def google_drive_metadata_update(file_id: str, description: str = "__unchanged__
             if len(arg) > 10000:
                 raise ValueError(f"{field} JSON exceeds the safety limit.")
             props = json.loads(arg)
-            if not isinstance(props, dict) or len(props) > 50:
-                raise ValueError(f"{field} must be a JSON object with at most 50 keys.")
-            if any(not isinstance(k, str) or not k or len(k) > 124 or
-                   (v is not None and (not isinstance(v, str) or len(v) > 124))
-                   for k, v in props.items()):
-                raise ValueError(f"{field} keys/values must be short strings or null.")
+            if not isinstance(props, dict):
+                raise ValueError(f"{field} must be a JSON object.")
+            for key, value in props.items():
+                if not key or (value is not None and not isinstance(value, str)):
+                    raise ValueError(f"{field} requires non-empty keys and string or null values.")
+                try:
+                    size = len(key.encode("utf-8")) + len((value or "").encode("utf-8"))
+                except UnicodeEncodeError as exc:
+                    raise ValueError(f"{field} keys and values must be valid UTF-8.") from exc
+                if size > 124:
+                    raise ValueError(f"{field} keys and values may use at most 124 UTF-8 bytes together.")
             patch[field] = props
     if not patch:
         raise ValueError("No metadata changes requested.")
-    meta = _drive_file(file_id)
+    property_fields = [field for field in ("properties", "appProperties") if field in patch]
+    fields = ("id,name,trashed,version,modifiedTime,parents,capabilities(canEdit),"
+              + ",".join(property_fields)) if property_fields else ""
+    meta = _drive_file(file_id, fields)
     _drive_live_file(meta, "canEdit")
+    for field in property_fields:
+        merged = {**(meta.get(field) or {}), **patch[field]}
+        if sum(value is not None for value in merged.values()) > 30:
+            raise ValueError(f"{field} may contain at most 30 properties after the update.")
     snap = _drive_snapshot(meta)
 
     def revalidate():
@@ -1473,8 +1529,7 @@ def google_drive_replace_content(file_id: str, local_path: str,
         if not path.is_file():
             raise RuntimeError("Local replacement disappeared; stage again.")
         latest_stat = path.stat()
-        if (latest_stat.st_size != size or latest_stat.st_mtime_ns != mtime_ns
-                or sha256_file(path) != digest):
+        if latest_stat.st_size != size or latest_stat.st_mtime_ns != mtime_ns:
             raise RuntimeError("Local replacement changed since staging; stage again.")
         latest = _drive_file(file_id, meta_fields)
         _drive_live_file(latest, "canModifyContent")
@@ -1484,17 +1539,12 @@ def google_drive_replace_content(file_id: str, local_path: str,
             raise RuntimeError("Drive file content or metadata changed since staging; stage again.")
 
     def apply():
-        media = MediaFileUpload(str(path), mimetype=mime, resumable=True,
-                                chunksize=8 * 1024 * 1024)
-        request = _svc("drive", "v3").files().update(
-            fileId=file_id, media_body=media, supportsAllDrives=True,
-            keepRevisionForever=keep_revision_forever, fields=_DRIVE_FIELDS)
-        result = None
-        while result is None:
-            _, result = request.next_chunk(num_retries=3)
-        remote_hash = result.get("sha256Checksum")
-        result["sha256_verified"] = (
-            remote_hash.lower() == digest.lower() if remote_hash else None)
+        with _drive_verified_media(path, size, mtime_ns, digest, mime) as media:
+            request = _svc("drive", "v3").files().update(
+                fileId=file_id, media_body=media, supportsAllDrives=True,
+                keepRevisionForever=keep_revision_forever, fields=_DRIVE_FIELDS)
+            result = _drive_commit_once(request, file_id)
+        _drive_verify_upload_checksum(result, digest, file_id)
         result["replacement_file_id"] = file_id
         return result
 
@@ -1619,26 +1669,7 @@ def google_drive_revision_download(file_id: str, revision_id: str) -> dict:
                     digest.update(part)
             if digest.hexdigest().lower() != expected_md5.lower():
                 raise RuntimeError("Downloaded revision does not match the revision MD5 checksum.")
-        # Reserve a separate local destination; never overwrite another revision.
-        reserved = False
-        for attempt in range(10):
-            candidate = (out if not attempt else
-                         out.with_name(f"{out.stem}-{secrets.token_hex(6)}{out.suffix}"))
-            try:
-                descriptor = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                os.close(descriptor)
-                out = candidate
-                reserved = True
-                break
-            except FileExistsError:
-                continue
-        if not reserved:
-            raise RuntimeError("Could not allocate a unique local revision filename.")
-        try:
-            os.replace(temp, out)
-        except Exception:
-            out.unlink(missing_ok=True)
-            raise
+        out = _drive_publish_download(temp, out)
     finally:
         temp.unlink(missing_ok=True)
     return {"file_id": file_id, "revision_id": revision_id, "path": str(out),
@@ -2709,26 +2740,28 @@ def google_tasks_get(tasklist_id: str, task_id: str) -> dict:
     return t.tasks().get(tasklist=tasklist_id, task=task_id).execute()
 
 
-@mcp.tool(title='List Drive Permissions', annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
-def google_drive_permissions(file_id: str) -> dict:
-    """Audit who a Drive file is shared with. Returns file_id + permission list
-    (id, type, role, emailAddress, displayName, expirationTime)."""
-    d = _svc("drive", "v3")
+def _drive_list_permissions(d, file_id: str) -> list:
     permissions = []
     token = ""
     while True:
         resp = _exec(d.permissions().list(
             fileId=file_id, supportsAllDrives=True, pageSize=100,
             pageToken=token or None,
-            fields="nextPageToken,permissions(id,type,role,emailAddress,displayName,expirationTime)"),
+            fields=f"nextPageToken,permissions({_DRIVE_PERMISSION_FIELDS})"),
             kind="read")
         permissions.extend(resp.get("permissions", []))
+        if len(permissions) > 2000:
+            raise RuntimeError("Permission list exceeds safety cap of 2000 items.")
         token = resp.get("nextPageToken") or ""
         if not token:
-            break
-        if len(permissions) >= 2000:
-            raise RuntimeError("Permission list exceeds safety cap of 2000 items.")
-    return {"file_id": file_id, "permissions": permissions}
+            return permissions
+
+
+@mcp.tool(title='List Drive Permissions', annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+def google_drive_permissions(file_id: str) -> dict:
+    """Audit Drive permissions, including discovery, expiration and inherited roles."""
+    return {"file_id": file_id,
+            "permissions": _drive_list_permissions(_svc("drive", "v3"), file_id)}
 
 
 @mcp.tool(title='List Chat Members', annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
@@ -3132,9 +3165,7 @@ def google_drive_create_file(name: str, text_content: str = "", mime_type: str =
         media = MediaInMemoryUpload(data, mimetype=mime_type, resumable=True)
         request = _svc("drive", "v3").files().create(
             body=body, media_body=media, fields=_DRIVE_FIELDS, supportsAllDrives=True)
-        result = None
-        while result is None:
-            _, result = request.next_chunk(num_retries=3)
+        result = _drive_commit_once(request)
         if timestamps:
             result["timestamp_verification"] = _drive_timestamp_verification(timestamps, result)
         return result

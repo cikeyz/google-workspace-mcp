@@ -4,10 +4,17 @@ No Google credentials or network requests are used.
 """
 from __future__ import annotations
 
+import io
+import json
+import os
 import tempfile
 import unittest
+from http.client import HTTPResponse, RemoteDisconnected
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+from google.auth.credentials import AnonymousCredentials
+from googleapiclient.http import HttpRequest
 
 from drive_safety import (
     safe_drive_download_name, sha256_file, timestamps_match,
@@ -31,6 +38,15 @@ class TimestampValidationTests(unittest.TestCase):
                       "2026-09-15T10:30:00+08:00 "):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_drive_timestamp(value)
+
+    def test_reject_instants_that_overflow_the_utc_date_range(self):
+        for value in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "UTC date range"):
+                    validate_drive_timestamp(value)
+                self.assertFalse(timestamps_match("2026-09-15T02:30:00Z", value))
+        self.assertTrue(timestamps_match(
+            "0001-01-01T01:00:00+01:00", "0001-01-01T00:00:00Z"))
 
     def test_timestamp_verification_compares_instants(self):
         self.assertTrue(timestamps_match(
@@ -56,6 +72,41 @@ class FileSafetyTests(unittest.TestCase):
                 self.assertEqual(len(sha256_file(path)), 64)
 
 
+class DriveCommitTransportTests(unittest.TestCase):
+    def test_lost_post_response_does_not_replay_at_the_connection_layer(self):
+        conn = MagicMock()
+        conn.getresponse.side_effect = RemoteDisconnected("response lost after request")
+        transport = server._DriveCommitHttp(timeout=1)
+        transport.connections["https:drive.example"] = conn
+        request = HttpRequest(
+            transport, lambda _response, content: content,
+            "https://drive.example/files/source/copy", method="POST", body=b"{}")
+        with patch.object(server, "_DriveCommitHttp", return_value=transport), \
+                patch.object(server, "_get_creds", return_value=AnonymousCredentials()):
+            with self.assertRaisesRegex(RuntimeError, "Inspect Drive before staging again"):
+                server._drive_commit_once(request)
+        conn.request.assert_called_once()
+        conn.getresponse.assert_called_once()
+
+    def test_commit_transport_returns_a_successful_response(self):
+        conn = MagicMock()
+        socket = MagicMock()
+        socket.makefile.return_value = io.BytesIO(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+        response = HTTPResponse(socket)
+        response.begin()
+        conn.getresponse.return_value = response
+        transport = server._DriveCommitHttp(timeout=1)
+        transport.connections["https:drive.example"] = conn
+        request = HttpRequest(
+            transport, lambda _response, content: json.loads(content),
+            "https://drive.example/files", method="POST", body=b"{}")
+        with patch.object(server, "_DriveCommitHttp", return_value=transport), \
+                patch.object(server, "_get_creds", return_value=AnonymousCredentials()):
+            self.assertEqual(server._drive_commit_once(request), {})
+        conn.request.assert_called_once()
+
+
 class StagedDriveTests(unittest.TestCase):
     def setUp(self):
         server._STAGED.clear()
@@ -78,11 +129,12 @@ class StagedDriveTests(unittest.TestCase):
             path.write_bytes(b"%PDF-example")
             d = MagicMock()
             req = d.files.return_value.create.return_value
-            req.next_chunk.return_value = (None, {
+            req.execute.return_value = {
                 "id": "file1", "createdTime": "2026-09-15T02:30:00Z",
                 "modifiedTime": "2026-09-15T02:30:00Z",
-            })
+            }
             with patch.object(server, "_svc", return_value=d), \
+                    patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
                     patch.object(server, "_drive_allocate_file_id", return_value="allocated"):
                 staged = server.google_drive_upload(
                     str(path),
@@ -133,10 +185,11 @@ class StagedDriveTests(unittest.TestCase):
     def test_inline_creation_is_staged_and_has_timestamp_fields(self):
         d = MagicMock()
         req = d.files.return_value.create.return_value
-        req.next_chunk.return_value = (None, {
+        req.execute.return_value = {
             "id": "created", "createdTime": "2026-09-15T02:30:00Z",
-        })
-        with patch.object(server, "_svc", return_value=d):
+        }
+        with patch.object(server, "_svc", return_value=d), \
+                patch.object(server, "_get_creds", return_value=AnonymousCredentials()):
             staged = server.google_drive_create_file(
                 "notes.txt", "hello", created_time="2026-09-15T10:30:00+08:00")
             d.files.return_value.create.assert_not_called()
@@ -223,6 +276,47 @@ class AdditionalDriveRegressionTests(unittest.TestCase):
         self.assertEqual([p["id"] for p in staged["preview"]["current_permissions"]],
                          ["a", "b"])
         self.assertEqual(service.permissions.return_value.list.call_count, 2)
+
+    def test_share_revalidates_discovery_expiration_and_inheritance(self):
+        service = MagicMock()
+        meta = {"id": "x", "capabilities": {"canShare": True}}
+        original = {
+            "id": "p", "type": "domain", "role": "reader", "domain": "example.com",
+            "allowFileDiscovery": False, "expirationTime": "2027-02-01T00:00:00Z",
+            "permissionDetails": [{"role": "reader", "inherited": False}],
+        }
+        for changed in (
+            {"allowFileDiscovery": True},
+            {"expirationTime": "2027-03-01T00:00:00Z"},
+            {"permissionDetails": [{"role": "reader", "inherited": True, "inheritedFrom": "parent"}]},
+        ):
+            with self.subTest(changed=changed), \
+                    patch.object(server, "_svc", return_value=service), \
+                    patch.object(server, "_drive_file", return_value=meta), \
+                    patch.object(server, "_exec", side_effect=[
+                        {"permissions": [original]}, {"permissions": [{**original, **changed}]},
+                    ]):
+                staged = server.google_drive_share("x", "user@example.com")
+                self.assertEqual(staged["preview"]["current_permissions"], [original])
+                with self.assertRaisesRegex(RuntimeError, "Sharing permissions changed"):
+                    server.google_write_commit(staged["operation_id"])
+        fields = service.permissions.return_value.list.call_args.kwargs["fields"]
+        for name in ("allowFileDiscovery", "expirationTime", "permissionDetails", "inheritedFrom"):
+            self.assertIn(name, fields)
+        service.permissions.return_value.create.assert_not_called()
+
+    def test_anyone_permission_explicitly_disables_discovery(self):
+        service = MagicMock()
+        meta = {"id": "x", "capabilities": {"canShare": True}}
+        with patch.object(server, "_svc", return_value=service), \
+                patch.object(server, "_drive_file", return_value=meta), \
+                patch.object(server, "_exec", return_value={"permissions": []}), \
+                patch.object(server, "_drive_commit_once", return_value={"id": "p"}):
+            staged = server.google_drive_share("x", anyone_with_link_acknowledged=True)
+            self.assertIs(staged["preview"]["new_permission"]["allowFileDiscovery"], False)
+            server.google_write_commit(staged["operation_id"])
+        body = service.permissions.return_value.create.call_args.kwargs["body"]
+        self.assertEqual(body, {"type": "anyone", "role": "reader", "allowFileDiscovery": False})
 
     def test_move_without_remove_parents_infers_current_parent(self):
         file_meta = {
@@ -332,6 +426,24 @@ class UnicodeAndDownloadTests(unittest.TestCase):
         self.assertTrue(result["text_truncated"])
         self.assertFalse(result["text_chars_exact"])
         self.assertEqual(result["next_start_char"], 50)
+
+    def test_publish_download_never_creates_a_placeholder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "download.txt"
+            temporary = target.with_suffix(".part")
+            temporary.write_bytes(b"complete")
+            publish = "rename" if os.name == "nt" else "link"
+            operation = getattr(os, publish)
+
+            def inspect_then_publish(source, destination):
+                self.assertFalse(destination.exists())
+                self.assertEqual(source.read_bytes(), b"complete")
+                operation(source, destination)
+
+            with patch.object(os, publish, side_effect=inspect_then_publish) as publish_file:
+                self.assertEqual(server._drive_publish_download(temporary, target), target)
+            publish_file.assert_called_once_with(temporary, target)
+            self.assertEqual(target.read_bytes(), b"complete")
 
     def test_download_does_not_overwrite_existing_local_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -504,20 +616,39 @@ class ExpandedDriveApiTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "privileged"):
                 server.google_drive_permission_remove("f", "p", True)
 
+    def test_permission_remove_rejects_purely_inherited_access(self):
+        meta = {"id": "f", "capabilities": {"canShare": True}}
+        permission = {"id": "p", "role": "reader", "permissionDetails": [
+            {"role": "reader", "inherited": True, "inheritedFrom": "parent"},
+        ]}
+        svc = MagicMock()
+        with patch.object(server, "_drive_file", return_value=meta), \
+                patch.object(server, "_svc", return_value=svc), \
+                patch.object(server, "_exec", return_value={"permissions": [permission]}):
+            with self.assertRaisesRegex(RuntimeError, "permission is inherited"):
+                server.google_drive_permission_remove("f", "p", True)
+        self.assertIn("permissionDetails", svc.permissions.return_value.list.call_args.kwargs["fields"])
+        svc.permissions.return_value.delete.assert_not_called()
+
     def test_permission_remove_commit_is_explicit(self):
         meta = {"id": "f", "name": "f", "trashed": False,
                 "version": "1", "modifiedTime": "x", "parents": [],
                 "capabilities": {"canShare": True}}
         svc = MagicMock()
+        inherited = {"role": "reader", "inherited": True, "inheritedFrom": "parent"}
+        direct = {"role": "writer", "inherited": False}
+        permission = {"id": "p", "role": "writer", "permissionDetails": [direct, inherited]}
         with patch.object(server, "_drive_file", return_value=meta), \
                 patch.object(server, "google_drive_permissions", return_value={
-                    "permissions": [{"id": "p", "role": "reader"}]}), \
+                    "permissions": [permission]}), \
                 patch.object(server, "_svc", return_value=svc), \
                 patch.object(server, "_drive_commit_once", return_value=None):
             stage = server.google_drive_permission_remove("f", "p", True)
+            self.assertEqual(stage["preview"]["inherited_access_remaining"], [inherited])
             svc.permissions.return_value.delete.assert_not_called()
             result = server.google_write_commit(stage["operation_id"])
         self.assertTrue(result["result"]["removed"])
+        self.assertEqual(result["result"]["inherited_access_remaining"], [inherited])
         self.assertEqual(svc.permissions.return_value.delete.call_args.kwargs["permissionId"], "p")
 
     def test_metadata_patch_is_allowlisted_and_staged(self):
@@ -541,6 +672,30 @@ class ExpandedDriveApiTests(unittest.TestCase):
     def test_metadata_rejects_malformed_properties(self):
         with self.assertRaisesRegex(ValueError, "JSON object"):
             server.google_drive_metadata_update("f", properties_json='[1,2]')
+
+    def test_metadata_enforces_combined_utf8_byte_limit(self):
+        meta = {"id": "f", "capabilities": {"canEdit": True}}
+        with patch.object(server, "_drive_file", return_value=meta) as read:
+            with self.assertRaisesRegex(ValueError, "124 UTF-8 bytes"):
+                server.google_drive_metadata_update(
+                    "f", properties_json=json.dumps({"key": "\u00e9" * 61}))
+            read.assert_not_called()
+            staged = server.google_drive_metadata_update(
+                "f", properties_json=json.dumps({"ab": "\u00e9" * 61}))
+        self.assertTrue(staged["staged"])
+
+    def test_metadata_counts_properties_after_updates_and_removals(self):
+        for arg, field in (("properties_json", "properties"),
+                           ("app_properties_json", "appProperties")):
+            properties = {f"key{i}": "value" for i in range(30)}
+            meta = {"id": "f", "capabilities": {"canEdit": True}, field: properties}
+            with self.subTest(field=field), patch.object(server, "_drive_file", return_value=meta) as read:
+                with self.assertRaisesRegex(ValueError, "at most 30 properties"):
+                    server.google_drive_metadata_update("f", **{arg: '{"new":"value"}'})
+                staged = server.google_drive_metadata_update(
+                    "f", **{arg: '{"new":"value","key0":null,"key1":"updated"}'})
+                self.assertIn(field, read.call_args.args[1].split(","))
+                self.assertTrue(staged["staged"])
 
     def test_comment_create_is_staged(self):
         meta = {"id": "f", "name": "f", "trashed": False,
@@ -600,15 +755,56 @@ class UploadIntegrityTests(unittest.TestCase):
             file_path.write_bytes(b"content")
             digest = hashlib.sha256(b"content").hexdigest()
             service = MagicMock()
-            service.files.return_value.create.return_value.next_chunk.return_value = (
-                None, {"id": "my-id", "sha256Checksum": digest})
+            service.files.return_value.create.return_value.execute.return_value = {
+                "id": "my-id", "sha256Checksum": digest}
             with patch.object(server, "_svc", return_value=service), \
+                    patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
                     patch.object(server, "_drive_allocate_file_id", return_value="my-id"):
                 stage = server.google_drive_upload(str(file_path))
                 self.assertEqual(stage["preview"]["allocated_file_id"], "my-id")
                 result = server.google_write_commit(stage["operation_id"])
             self.assertEqual(service.files.return_value.create.call_args.kwargs["body"]["id"], "my-id")
             self.assertTrue(result["result"]["sha256_verified"])
+            media = service.files.return_value.create.call_args.kwargs["media_body"]
+            self.assertTrue(media.stream().closed)
+
+    def test_upload_refuses_an_edit_during_the_parent_recheck(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sample.txt"
+            path.write_bytes(b"before")
+            stat = path.stat()
+            svc = MagicMock()
+
+            def recheck(_folder_id):
+                path.write_bytes(b"edited")
+                os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+            with patch.object(server, "_svc", return_value=svc), \
+                    patch.object(server, "_drive_parent") as parent, \
+                    patch.object(server, "_drive_allocate_file_id", return_value="my-id"):
+                staged = server.google_drive_upload(str(path), parent_folder_id="parent")
+                parent.side_effect = recheck
+                with self.assertRaisesRegex(RuntimeError, "changed after staging"):
+                    server.google_write_commit(staged["operation_id"])
+                svc.files.return_value.create.assert_not_called()
+
+    def test_upload_checksum_mismatch_reports_that_drive_may_have_changed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sample.txt"
+            path.write_bytes(b"approved")
+            svc = MagicMock()
+            svc.files.return_value.create.return_value.execute.return_value = {
+                "id": "my-id", "sha256Checksum": "0" * 64,
+            }
+            with patch.object(server, "_svc", return_value=svc), \
+                    patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
+                    patch.object(server, "_drive_allocate_file_id", return_value="my-id"):
+                stage = server.google_drive_upload(str(path))
+                with self.assertRaisesRegex(RuntimeError, "SHA-256 checksum mismatch.*my-id.*changed"):
+                    server.google_write_commit(stage["operation_id"])
+            self.assertEqual(server._audit_event.call_args.args[0], "commit_error")
+            media = svc.files.return_value.create.call_args.kwargs["media_body"]
+            self.assertTrue(media.stream().closed)
 
     def test_download_rejects_checksum_mismatch_without_publishing(self):
         metadata = {"id": "f", "name": "x.bin",
@@ -681,9 +877,10 @@ class FinalDriveWorkflowTests(unittest.TestCase):
             local = Path(temp) / "new.pdf"
             local.write_bytes(b"new binary bytes")
             svc = MagicMock()
-            svc.files.return_value.update.return_value.next_chunk.return_value = (
-                None, {"id": "f", "sha256Checksum": digest})
+            svc.files.return_value.update.return_value.execute.return_value = {
+                "id": "f", "sha256Checksum": digest}
             with patch.object(server, "_drive_file", return_value=self._editable_binary()), \
+                    patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
                     patch.object(server, "_svc", return_value=svc):
                 staged = server.google_drive_replace_content(
                     "f", str(local), replace_acknowledged=True,
@@ -696,6 +893,29 @@ class FinalDriveWorkflowTests(unittest.TestCase):
             self.assertEqual(params["fields"], server._DRIVE_FIELDS)
             self.assertEqual(applied["result"]["replacement_file_id"], "f")
             self.assertTrue(applied["result"]["sha256_verified"])
+
+    def test_replace_uploads_verified_snapshot_after_the_source_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            local = Path(temp) / "new.pdf"
+            local.write_bytes(b"approved")
+            svc = MagicMock()
+            request = svc.files.return_value.update.return_value
+
+            def read_media(**_kwargs):
+                local.write_bytes(b"edited during transfer")
+                media = svc.files.return_value.update.call_args.kwargs["media_body"]
+                self.assertEqual(media.getbytes(0, media.size()), b"approved")
+                return {"id": "f", "sha256Checksum": "0" * 64}
+
+            request.execute.side_effect = read_media
+            with patch.object(server, "_drive_file", return_value=self._editable_binary()), \
+                    patch.object(server, "_get_creds", return_value=AnonymousCredentials()), \
+                    patch.object(server, "_svc", return_value=svc):
+                stage = server.google_drive_replace_content("f", str(local), True)
+                with self.assertRaisesRegex(RuntimeError, "SHA-256 checksum mismatch.*file f.*changed"):
+                    server.google_write_commit(stage["operation_id"])
+            media = svc.files.return_value.update.call_args.kwargs["media_body"]
+            self.assertTrue(media.stream().closed)
 
     def test_replace_revalidates_file_and_local_bytes(self):
         with tempfile.TemporaryDirectory() as temp:

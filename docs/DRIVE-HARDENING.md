@@ -47,11 +47,12 @@ created_time: 2026-09-15T10:30:00+08:00
 modified_time: 2026-09-15T10:30:00+08:00
 ```
 
-Both values **must** be RFC 3339 timestamps with explicit time zone offsets.
-The tool only **stages** the upload; review the preview, then call
-`google_write_commit(operation_id)`. It checks the local file hash again
-using streaming reads (bounded memory), rechecks the destination folder, and
-performs a resumable upload. A Drive-generated file ID is allocated while
+Both values **must** be RFC 3339 timestamps with explicit time zone offsets
+and representable UTC dates. The tool only **stages** the upload. Review the
+preview, then call `google_write_commit(operation_id)`. Commit rechecks the
+destination folder and streams the file into a private snapshot. It starts
+the resumable upload only if the snapshot matches the staged SHA-256 digest.
+A Drive-generated file ID is allocated while
 staging (without creating a file), included in the preview, and supplied at
 commit. On an ambiguous commit failure, query that ID before any retry.
 Drive's 409 conflict behavior prevents duplicating the same pre-generated ID.
@@ -86,10 +87,13 @@ from 73 to **90 tools** (4 prompts unchanged), without adding OAuth scopes.
   without requiring the separate Drive Labels API scope for label definitions.
 - `google_drive_restore`: staged untrash, guarded by `canUntrash`.
 - `google_drive_shortcut`: staged shortcut creation; this does not copy content.
-- `google_drive_permission_remove`: explicit acknowledgment, staged
-  permission revocation; privileged owner/organizer removal deliberately denied.
-- `google_drive_metadata_update`: staged description/starred and JSON
-  property-map changes, with a narrow allowlist and bounded input.
+- `google_drive_permission_remove`: stages removal of a direct permission
+  with explicit acknowledgment. It rejects purely inherited and privileged
+  owner/organizer permissions and reports inherited access that will remain.
+- `google_drive_metadata_update`: stages description/starred and JSON
+  property-map changes. After updates and removals, each visible map can
+  contain up to 30 entries. Each key and value together can use up to 124
+  UTF-8 bytes. Drive also enforces a 100-property limit across all apps.
 - `google_drive_comment_create` / `google_drive_comment_reply`: staged,
   unanchored comments and replies with pre-commit state checks.
 
@@ -99,10 +103,10 @@ from 73 to **90 tools** (4 prompts unchanged), without adding OAuth scopes.
   keep_revision_forever=False)`: stages replacing an **existing binary**
   Drive file's content with resumable media. This creates a new revision while
   retaining the same Drive file ID, name, location, sharing and comments.
-  Both the local SHA-256/size/mtime and remote version/checksum/MIME are
-  revalidated at commit. Not supported on native Docs, Sheets, Slides, folders
-  or shortcuts. A failed or timed-out commit may have changed Drive already:
-  inspect the file/revisions before re-staging.
+  Commit revalidates the remote version, checksum and MIME type and sends
+  a private snapshot verified against the staged local SHA-256, size and
+  modification time. This applies to regular binary files. Inspect the file
+  and its revisions before re-staging after an ambiguous failure.
 - `google_drive_revision_pin(file_id, revision_id,
   keep_forever_acknowledged=True)`: stages adding permanent Keep Forever
   retention to an existing binary revision, enabling historical downloads.
@@ -148,19 +152,19 @@ They should not be treated as implemented or production-verified.
 
 ## Other Drive changes
 
-- **Upload integrity:** binary uploads reserve Drive IDs before commit; the
-  returned SHA-256 digest is compared against the staged bytes where available.
-- **Safer uploads:** streaming SHA-256, regular-file checks, destination
-  validation, resumable transfer with bounded retries.
-- **Safer downloads:** sanitized, length-bounded, ID-prefixed names; unique temporary files;
-  failed downloads do not leave completed-looking partial files; where Drive
-  supplies a SHA-256 checksum, it must match before publication. Repeat
-  downloads use collision-resistant names instead of overwriting local files.
+- **Upload integrity:** binary uploads and replacements compare the returned
+  SHA-256 digest with the approved snapshot when Drive supplies a checksum.
+  A mismatch fails the commit and identifies the file to inspect because
+  Drive may already have changed.
+- **Safer downloads:** sanitized, length-bounded, ID-prefixed names and
+  unique temporary files. Downloads publish atomically to a new filename
+  once the transfer and any checksum verification succeed.
 - **Fail-closed capabilities:** missing/false capabilities do not authorize
   sharing, copying, trashing, editing, or adding folder children.
 - **Explicit public sharing:** passing no email now refuses to stage unless
   `anyone_with_link_acknowledged=True` is provided. This is an intentional
-  breaking safety change; audit existing agent prompts and E2E test scripts.
+  breaking safety change. The permission explicitly disables file discovery.
+  Sharing revalidates existing discovery, expiration and inheritance details.
 - **Stronger staged writes:** copies, renames, moves, trash, and shares
   revalidate their target state before commit. Single-parent moves automatically
   remove the prior parent when adding a destination; copying folders is refused.
@@ -184,10 +188,9 @@ They should not be treated as implemented or production-verified.
   characters, and report `text_chars_exact` to distinguish complete lengths
   from lower bounds when a download stops early.
 - Binary downloads and Google-native exports are distinct operations.
-- Remote commit failures can be ambiguous. A failed upload should be
-  followed by a Drive search/metadata check before re-staging, to avoid
-  accidental duplicates. Pre-generated IDs can support stronger
-  idempotency in future for compatible binary uploads.
+- Creates, copies, sharing, comments and resumable media writes do not
+  resend requests after ambiguous transport failures. Inspect Drive before
+  re-staging. For a binary upload, look up the reserved file ID from the preview.
 - Shared-drive permissions and capabilities depend on the account's role and
   organization policy; API parameters alone do not confer permissions.
 - The MCP is not a transactional database. Revalidation reduces stale
@@ -221,7 +224,8 @@ python -m unittest discover -s setup/tests -p test_drive_unit.py -v
 CI installs the pinned Python dependencies and runs these without
 connecting to Google. The separate `setup/tests/test_server.py` exercises
 real Workspace APIs and must only be run deliberately with disposable
-fixtures and explicit credentials; it is not executed in public CI.
+fixtures and explicit credentials; it is not executed in public CI. Cleanup
+uses the IDs returned when the current run created the fixtures.
 
 ## Sources
 

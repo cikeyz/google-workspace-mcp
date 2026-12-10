@@ -35,6 +35,10 @@ def validate_drive_timestamp(value: str, field: str = "timestamp") -> str:
         raise ValueError(f"{field} has an invalid calendar date or time.") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(f"{field} must include a timezone offset.")
+    try:
+        parsed.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError(f"{field} is outside the supported UTC date range.") from exc
     return value
 
 
