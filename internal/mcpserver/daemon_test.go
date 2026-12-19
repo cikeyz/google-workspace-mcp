@@ -292,6 +292,9 @@ func TestStdioShimCancellationClosesInFlightRequest(t *testing.T) {
 	if err := <-result; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("shim = %v", err)
 	}
+	if strings.Contains(output.String(), `"id":2`) {
+		t.Fatalf("shim returned a response for the canceled request: %q", output.String())
+	}
 }
 
 func TestStdioShimRejectsRequestsWhenConcurrencyIsFull(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
@@ -13,6 +14,7 @@ import (
 func TestDocsCreateTrashesDocumentAfterBodyInsertFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	cleanupCalled := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/documents":
@@ -22,6 +24,7 @@ func TestDocsCreateTrashesDocumentAfterBodyInsertFailure(t *testing.T) {
 			cancel()
 			http.Error(w, "insert failed", http.StatusBadRequest)
 		case r.Method == http.MethodPatch && r.URL.Path == "/drive/v3/files/doc-1":
+			cleanupCalled = true
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Fatal(err)
@@ -43,6 +46,12 @@ func TestDocsCreateTrashesDocumentAfterBodyInsertFailure(t *testing.T) {
 	_, err := dispatcher.Apply(ctx, "google_docs_create", map[string]any{"title": "Draft", "body": "body"})
 	if err == nil {
 		t.Fatal("expected initial body insert failure")
+	}
+	if !cleanupCalled {
+		t.Fatal("document cleanup request was not sent")
+	}
+	if !strings.Contains(err.Error(), "doc-1") {
+		t.Fatalf("cleanup error omitted document ID: %v", err)
 	}
 }
 

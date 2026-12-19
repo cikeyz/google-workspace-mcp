@@ -1237,7 +1237,7 @@
           "name": "inherit_from_before",
           "type": "bool",
           "required": false,
-          "default": false
+          "default": true
         }
       ],
       "routing": {

@@ -337,7 +337,7 @@ func (d *Dispatcher) sheetsInsertDimension(ctx context.Context, args map[string]
 	if end <= start {
 		return nil, errors.New("end_index must be greater than start_index")
 	}
-	body := map[string]any{"requests": []any{map[string]any{"insertDimension": map[string]any{"range": map[string]any{"sheetId": intArg(args, "sheet_id", 0), "dimension": stringArg(args, "dimension", "ROWS"), "startIndex": start, "endIndex": end}, "inheritFromBefore": boolArg(args, "inherit_from_before", false)}}}}
+	body := map[string]any{"requests": []any{map[string]any{"insertDimension": map[string]any{"range": map[string]any{"sheetId": intArg(args, "sheet_id", 0), "dimension": stringArg(args, "dimension", "ROWS"), "startIndex": start, "endIndex": end}, "inheritFromBefore": boolArg(args, "inherit_from_before", true)}}}}
 	return d.getJSONService(ctx, http.MethodPost, "https://sheets.googleapis.com/v4/spreadsheets/"+id+":batchUpdate", nil, body)
 }
 
@@ -696,9 +696,9 @@ func (d *Dispatcher) docsCreate(ctx context.Context, args map[string]any) (any, 
 			defer cancel()
 			cleanupErr := d.API.DoJSON(cleanupCtx, http.MethodPatch, "/drive/v3/files/"+url.PathEscape(id), url.Values{"supportsAllDrives": {"true"}}, map[string]any{"trashed": true}, nil)
 			if cleanupErr != nil {
-				return nil, fmt.Errorf("insert initial document body: %w; cleanup failed: %v", err, cleanupErr)
+				return nil, fmt.Errorf("insert initial document body for document %q: %w; cleanup failed: %v", id, err, cleanupErr)
 			}
-			return nil, fmt.Errorf("insert initial document body: %w; created document was moved to trash", err)
+			return nil, fmt.Errorf("insert initial document body for document %q: %w; created document was moved to trash", id, err)
 		}
 	}
 	return result, err

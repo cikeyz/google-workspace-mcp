@@ -291,9 +291,10 @@ require `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`.
 
 - `state/` holds a Gmail-capable OAuth grant. Keep the directory
   user-private and never commit it (already in `.gitignore`).
-- The complete user-level tool surface requests Gmail settings, Chat spaces,
-  and Chat memberships scopes in addition to the existing grant. Run `auth-url`
-  and `auth-code` again when enabling those tools with an older token.
+- The complete user-level tool surface requests these additional scopes when
+  the corresponding tools are enabled: `gmail.settings.basic`, `chat.spaces`,
+  `chat.memberships`, and `chat.users.spacesettings`. Run `auth-url` and
+  `auth-code` again when enabling those tools with an older token.
 - Set `GOOGLE_UPLOAD_ROOT` to a dedicated user-private directory before
   enabling uploads. Upload staging rejects paths
   outside that root, non-regular files, and files over the configured limit.

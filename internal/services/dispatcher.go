@@ -166,6 +166,9 @@ func validateRequestList(raw any, allowed map[string]struct{}, label string) ([]
 	if !ok || len(requests) == 0 {
 		return nil, fmt.Errorf("%s requests must be a non-empty list", label)
 	}
+	if len(requests) > 50 {
+		return nil, fmt.Errorf("%s requests must contain at most 50 items", label)
+	}
 	validated := make([]map[string]any, 0, len(requests))
 	for index, item := range requests {
 		request, ok := item.(map[string]any)

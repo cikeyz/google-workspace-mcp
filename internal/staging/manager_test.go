@@ -249,7 +249,7 @@ func TestAuditCommitOmitsRemoteResultAndRotates(t *testing.T) {
 	if string(data) == "" || string(data) == "\n" {
 		t.Fatal("audit file is empty")
 	}
-	if string(data) != "" && containsString(string(data), "sensitive") {
+	if strings.Contains(string(data), "sensitive") {
 		t.Fatal("audit file retained remote result payload")
 	}
 	var record map[string]any
@@ -268,8 +268,4 @@ func bytesBeforeNewline(data []byte) []byte {
 		}
 	}
 	return data
-}
-
-func containsString(value, needle string) bool {
-	return strings.Contains(value, needle)
 }

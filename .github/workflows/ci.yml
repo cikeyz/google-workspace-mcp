@@ -33,7 +33,8 @@ jobs:
         shell: bash
         run: test -z "$(gofmt -l .)"
       - name: No trailing whitespace
-        run: git diff --check HEAD^ HEAD
+        shell: bash
+        run: test -z "$(git grep -nI -E '[[:blank:]]$' -- .)"
       - name: No secret patterns
         shell: bash
         run: >

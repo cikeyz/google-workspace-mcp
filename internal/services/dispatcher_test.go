@@ -558,7 +558,7 @@ func TestDocumentAndSlideAcknowledgementsMatchPythonSemantics(t *testing.T) {
 	}
 	for _, requestName := range []string{"deleteTab", "deleteHeader", "deleteFooter", "replaceNamedRangeContent", "deleteTableRow", "deleteTableColumn"} {
 		if err := d.ValidateMutationArguments("google_docs_update", map[string]any{"requests": []any{map[string]any{requestName: map[string]any{}}}}); err == nil {
-			t.Fatalf("expected destructive Docs acknowledgement for %s", requestName)
+			t.Fatalf("expected unsupported Docs request %s to fail closed", requestName)
 		}
 	}
 	if err := d.ValidateMutationArguments("google_slides_update", map[string]any{
@@ -598,6 +598,47 @@ func TestDocumentAndSlideAcknowledgementsMatchPythonSemantics(t *testing.T) {
 		"destructive_acknowledged": true,
 	}); err == nil {
 		t.Fatal("expected unsupported Docs request to fail closed")
+	}
+}
+
+func TestDocsAndSlidesBatchUpdatesCapRequestCount(t *testing.T) {
+	requests := make([]any, 51)
+	for index := range requests {
+		requests[index] = map[string]any{"insertText": map[string]any{}}
+	}
+	d := New(nil)
+	for _, name := range []string{"google_docs_update", "google_slides_update"} {
+		if err := d.ValidateMutationArguments(name, map[string]any{
+			"requests":                 requests,
+			"destructive_acknowledged": true,
+		}); err == nil || !strings.Contains(err.Error(), "at most 50") {
+			t.Fatalf("%s validation error = %v", name, err)
+		}
+	}
+}
+
+func TestSheetsInsertDimensionDefaultsInheritFromBefore(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		requests := body["requests"].([]any)
+		insert := requests[0].(map[string]any)["insertDimension"].(map[string]any)
+		if insert["inheritFromBefore"] != true {
+			t.Fatalf("inheritFromBefore = %#v", insert["inheritFromBefore"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"replies":[]}`))
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	api := googleapi.New(client)
+	api.BaseURL = server.URL
+	if _, err := New(api).Apply(context.Background(), "google_sheets_insert_dimension", map[string]any{
+		"spreadsheet_id": "sheet-1", "sheet_id": 1, "dimension": "ROWS", "start_index": 0, "end_index": 1,
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -197,11 +197,6 @@ func runStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 		lineCopy := append([]byte(nil), line...)
 		requestCtx, requestCancel := context.WithCancel(ctx)
 		requestID, hasRequestID := shimRequestID(lineCopy)
-		if hasRequestID {
-			pendingMu.Lock()
-			pending[requestID] = requestCancel
-			pendingMu.Unlock()
-		}
 		handle := func() {
 			defer func() {
 				if hasRequestID {
@@ -239,7 +234,7 @@ func runStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 			}
 			response, err := httpClient.Do(request)
 			if err != nil {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || requestCtx.Err() != nil {
 					return
 				}
 				outputMu.Lock()
@@ -257,6 +252,9 @@ func runStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 			body, readErr := io.ReadAll(io.LimitReader(response.Body, 32<<20))
 			_ = response.Body.Close()
 			if readErr != nil {
+				if ctx.Err() != nil || requestCtx.Err() != nil {
+					return
+				}
 				outputMu.Lock()
 				defer outputMu.Unlock()
 				if writeErr := writeShimError(output, requestLine, readErr.Error()); writeErr != nil && outputErr == nil {
@@ -266,6 +264,9 @@ func runStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 			}
 			body = decodeShimResponse(body)
 			if response.StatusCode < 200 || response.StatusCode >= 300 {
+				if ctx.Err() != nil || requestCtx.Err() != nil {
+					return
+				}
 				if !json.Valid(body) {
 					body = shimErrorResponse(requestLine, fmt.Sprintf("daemon HTTP status %s: %s", response.Status, strings.TrimSpace(string(body))))
 				}
@@ -277,6 +278,9 @@ func runStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 				return
 			}
 			if len(body) == 0 {
+				return
+			}
+			if ctx.Err() != nil || requestCtx.Err() != nil {
 				return
 			}
 			if !json.Valid(body) {
@@ -299,10 +303,20 @@ func runStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 		// long-running tool request.
 		if !initialized {
 			initialized = true
+			if hasRequestID {
+				pendingMu.Lock()
+				pending[requestID] = requestCancel
+				pendingMu.Unlock()
+			}
 			handle()
 		} else {
 			select {
 			case requestSlots <- struct{}{}:
+				if hasRequestID {
+					pendingMu.Lock()
+					pending[requestID] = requestCancel
+					pendingMu.Unlock()
+				}
 				requests.Add(1)
 				go func() {
 					defer requests.Done()
@@ -310,6 +324,7 @@ func runStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 					handle()
 				}()
 			default:
+				requestCancel()
 				outputMu.Lock()
 				if writeErr := writeShimError(output, lineCopy, fmt.Sprintf("stdio shim concurrency limit reached (%d)", concurrencyLimit)); writeErr != nil && outputErr == nil {
 					outputErr = writeErr
