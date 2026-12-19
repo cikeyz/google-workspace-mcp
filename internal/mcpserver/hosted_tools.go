@@ -46,7 +46,8 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 	return nil
 }
 
-func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server *Server, dispatcher *services.Dispatcher, capability registry.UniqueHostedCapability) (*mcp.CallToolResult, error) {
+func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server *Server, dispatcher *services.Dispatcher, capability registry.UniqueHostedCapability) (result *mcp.CallToolResult, err error) {
+	defer recoverToolPanic(capability.ProposedName, &result, &err)
 	arguments, err := rawArguments(request)
 	if err != nil {
 		return toolError(fmt.Errorf("%s: %w", capability.ProposedName, err)), nil
@@ -73,11 +74,11 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 	if dispatcher == nil {
 		return toolError(services.ErrUnavailable), nil
 	}
-	result, err := dispatcher.CallHostedCapability(ctx, capability, arguments)
-	if err != nil {
-		return toolError(err), nil
+	value, callErr := dispatcher.CallHostedCapability(ctx, capability, arguments)
+	if callErr != nil {
+		return toolError(callErr), nil
 	}
-	return toolResult(result), nil
+	return toolResult(value), nil
 }
 
 func rawArguments(request *mcp.CallToolRequest) (map[string]any, error) {

@@ -91,7 +91,9 @@ func defaultDispatcher() (*services.Dispatcher, error, func(context.Context) err
 		_ = hostedRouter.DiscoverSchemas(discoveryCtx)
 		cancel()
 	}
-	return services.NewWithHosted(client, hostedRouter), nil, func(ctx context.Context) error {
+	dispatcher := services.NewWithHosted(client, hostedRouter)
+	dispatcher.RequireUploadRoot = true
+	return dispatcher, nil, func(ctx context.Context) error {
 		_, err := source.Token()
 		return err
 	}

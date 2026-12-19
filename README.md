@@ -271,6 +271,7 @@ Empty results are `{"items": [], "has_more": false}`, never an error.
 | `GOOGLE_TOKEN_PATH` | `<state>/google_token.json` | OAuth token override |
 | `GOOGLE_CLIENT_SECRET_PATH` | `<state>/google_client_secret.json` | OAuth client override |
 | `GOOGLE_DOWNLOAD_DIR` | `<state>/downloads/google` | Download target |
+| `GOOGLE_UPLOAD_ROOT` | Empty | Required upload staging root. Local upload paths must resolve inside this directory |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` | `127.0.0.1:8765` | Streamable HTTP daemon bind address |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_URL` | `http://127.0.0.1:8765/mcp` | stdio shim target |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` | Empty | Bearer token for daemon requests. Required by default for all binds |
@@ -290,6 +291,12 @@ require `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`.
 
 - `state/` holds a Gmail-capable OAuth grant. Keep the directory
   user-private and never commit it (already in `.gitignore`).
+- The complete user-level tool surface requests Gmail settings, Chat spaces,
+  and Chat memberships scopes in addition to the existing grant. Run `auth-url`
+  and `auth-code` again when enabling those tools with an older token.
+- Set `GOOGLE_UPLOAD_ROOT` to a dedicated user-private directory before
+  enabling uploads. Upload staging rejects paths
+  outside that root, non-regular files, and files over the configured limit.
 - Staged writes expire after 24h, cap at 20 concurrent, and fail closed in
   cron sessions.
 - The audit log records write metadata with bodies redacted to counts and

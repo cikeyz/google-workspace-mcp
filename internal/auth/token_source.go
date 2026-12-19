@@ -152,11 +152,17 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 	// usable in memory when persistence is temporarily unavailable. A newly
 	// issued refresh token is different because losing it can strand the
 	// account, so that failure remains fatal.
+	persisted := false
 	if err := writePrivateFile(s.path, append(data, '\n')); err != nil {
 		if token.RefreshToken != "" && token.RefreshToken != s.template.RefreshToken {
 			return token, fmt.Errorf("persist refreshed OAuth token: %w", err)
 		}
 		slog.Warn("could not persist refreshed OAuth token; continuing with in-memory token", "path", s.path, "error", err)
+	} else {
+		persisted = true
+	}
+	if persisted {
+		s.template = payload
 	}
 	return token, nil
 }

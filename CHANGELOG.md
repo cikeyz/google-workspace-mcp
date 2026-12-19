@@ -34,6 +34,8 @@
 - Added race-detector and `govulncheck` checks to the release validation record.
 - Documented the authenticated hosted MCP read-only canary as operator-run
   evidence. The checked-in manifest remains conservative about live verification.
+- Expanded the user-level OAuth scope set for Gmail settings, Chat spaces, and
+  Chat memberships so the complete registered tool surface can be authorized.
 
 ## v3.0.0 (2026-12-19) - native Go runtime
 

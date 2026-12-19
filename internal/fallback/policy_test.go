@@ -17,6 +17,8 @@ func TestClassifyHTTPAndRPC(t *testing.T) {
 	}{
 		{"quota", &HTTPStatusError{StatusCode: 429, Body: "quota exceeded"}, QuotaRatePolicy},
 		{"policy", &HTTPStatusError{StatusCode: 403, Body: "rate policy"}, QuotaRatePolicy},
+		{"forbidden auth", &HTTPStatusError{StatusCode: 403, Body: "insufficient permission"}, Authentication},
+		{"unrelated rate text", &HTTPStatusError{StatusCode: 403, Body: "rate the request quality"}, Authentication},
 		{"auth", &HTTPStatusError{StatusCode: 401, Body: "unauthorized"}, Authentication},
 		{"argument", &HTTPStatusError{StatusCode: 400, Body: "invalid"}, Argument},
 		{"protocol http", &HTTPStatusError{StatusCode: 400, Body: "missing or invalid _meta field io.modelcontextprotocol/protocolVersion"}, Protocol},
