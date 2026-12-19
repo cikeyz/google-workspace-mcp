@@ -37,8 +37,9 @@
 - Kept hosted MCP canary status conservative. No authenticated live hosted canary
   is asserted by repository validation, and the checked-in manifest remains
   `documented_only` until a reproducible canary record exists.
-- Documented the full user-level OAuth scope set, including Gmail settings,
-  Chat spaces and memberships, Chat space settings, and `userinfo.email`.
+- Expanded and documented the full user-level OAuth scope set, including Gmail
+  settings, Chat spaces and memberships, Chat space settings, and
+  `userinfo.email`.
 
 ## v3.0.0 (2026-12-19) - native Go runtime
 
