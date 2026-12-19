@@ -22,6 +22,7 @@ import (
 )
 
 const defaultDaemonAddress = "127.0.0.1:8765"
+const defaultShimConcurrency = 64
 
 var daemonShutdownTimeout = 5 * time.Second
 
@@ -153,11 +154,18 @@ func daemonAuthHandler(next http.Handler, token string) http.Handler {
 // single daemon process to own tokens, HTTP pools, hosted sessions, and staged
 // writes.
 func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output io.Writer) error {
+	return runStdioShim(ctx, endpoint, input, output, defaultShimConcurrency)
+}
+
+func runStdioShim(ctx context.Context, endpoint string, input io.Reader, output io.Writer, concurrencyLimit int) error {
 	if strings.TrimSpace(endpoint) == "" {
 		return errors.New("daemon endpoint is required")
 	}
 	if input == nil || output == nil {
 		return errors.New("stdio input and output are required")
+	}
+	if concurrencyLimit <= 0 {
+		return errors.New("stdio shim concurrency limit must be positive")
 	}
 	httpClient := &http.Client{}
 	scanner := bufio.NewScanner(input)
@@ -170,6 +178,7 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 	var outputMu sync.Mutex
 	var outputErr error
 	var requests sync.WaitGroup
+	requestSlots := make(chan struct{}, concurrencyLimit)
 	initialized := false
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
@@ -292,11 +301,21 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 			initialized = true
 			handle()
 		} else {
-			requests.Add(1)
-			go func() {
-				defer requests.Done()
-				handle()
-			}()
+			select {
+			case requestSlots <- struct{}{}:
+				requests.Add(1)
+				go func() {
+					defer requests.Done()
+					defer func() { <-requestSlots }()
+					handle()
+				}()
+			default:
+				outputMu.Lock()
+				if writeErr := writeShimError(output, lineCopy, fmt.Sprintf("stdio shim concurrency limit reached (%d)", concurrencyLimit)); writeErr != nil && outputErr == nil {
+					outputErr = writeErr
+				}
+				outputMu.Unlock()
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {

@@ -294,6 +294,53 @@ func TestStdioShimCancellationClosesInFlightRequest(t *testing.T) {
 	}
 }
 
+func TestStdioShimRejectsRequestsWhenConcurrencyIsFull(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var message map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+			t.Fatal(err)
+		}
+		if message["method"] == "initialize" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": message["id"], "result": map[string]any{"protocolVersion": "2025-11-25"}})
+			return
+		}
+		close(started)
+		<-release
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": message["id"], "result": map[string]any{}})
+	}))
+	defer httpServer.Close()
+
+	input := strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}` + "\n" +
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}` + "\n" +
+			`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{}}` + "\n",
+	)
+	var output bytes.Buffer
+	result := make(chan error, 1)
+	go func() { result <- runStdioShim(context.Background(), httpServer.URL, input, &output, 1) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shim request did not start")
+	}
+	close(release)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "stdio shim concurrency limit reached (1)") {
+		t.Fatalf("missing concurrency error in shim output: %q", output.String())
+	}
+}
+
+func TestStdioShimRequiresPositiveConcurrencyLimit(t *testing.T) {
+	err := runStdioShim(context.Background(), "http://localhost", strings.NewReader(""), &bytes.Buffer{}, 0)
+	if err == nil || !strings.Contains(err.Error(), "concurrency limit must be positive") {
+		t.Fatalf("runStdioShim error = %v", err)
+	}
+}
+
 func TestShimCancelRequestIDKeepsLegacyCompatibility(t *testing.T) {
 	for _, method := range []string{"notifications/cancelled", "$/cancelRequest"} {
 		line := []byte(`{"jsonrpc":"2.0","method":"` + method + `","params":{"requestId":"request-1"}}`)

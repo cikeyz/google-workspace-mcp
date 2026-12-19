@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -693,11 +692,13 @@ func (d *Dispatcher) docsCreate(ctx context.Context, args map[string]any) (any, 
 	if body := stringArg(args, "body", ""); id != "" && body != "" {
 		_, err = d.getJSONService(ctx, http.MethodPost, "https://docs.googleapis.com/v1/documents/"+url.PathEscape(id)+":batchUpdate", nil, map[string]any{"requests": []any{map[string]any{"insertText": map[string]any{"location": map[string]any{"index": 1}, "text": body}}}})
 		if err != nil {
-			cleanupErr := d.API.DoJSON(ctx, http.MethodDelete, "/drive/v3/files/"+url.PathEscape(id), url.Values{"supportsAllDrives": {"true"}}, nil, nil)
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cleanupErr := d.API.DoJSON(cleanupCtx, http.MethodPatch, "/drive/v3/files/"+url.PathEscape(id), url.Values{"supportsAllDrives": {"true"}}, map[string]any{"trashed": true}, nil)
 			if cleanupErr != nil {
 				return nil, fmt.Errorf("insert initial document body: %w; cleanup failed: %v", err, cleanupErr)
 			}
-			return nil, fmt.Errorf("insert initial document body: %w; created document was removed", err)
+			return nil, fmt.Errorf("insert initial document body: %w; created document was moved to trash", err)
 		}
 	}
 	return result, err
@@ -1079,47 +1080,9 @@ type uploadSource struct {
 }
 
 func (d *Dispatcher) openUploadFile(path string) (uploadSource, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return uploadSource{}, errors.New("local_path is required")
-	}
-	absolute, err := filepath.Abs(path)
+	resolved, info, maxBytes, err := d.validateUploadPath(path)
 	if err != nil {
-		return uploadSource{}, fmt.Errorf("resolve local_path: %w", err)
-	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return uploadSource{}, fmt.Errorf("resolve local_path symlinks: %w", err)
-	}
-	root := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_ROOT"))
-	if d != nil && d.RequireUploadRoot && root == "" {
-		return uploadSource{}, errors.New("GOOGLE_UPLOAD_ROOT is required for daemon uploads")
-	}
-	if root != "" {
-		resolvedRoot, rootErr := filepath.EvalSymlinks(root)
-		if rootErr != nil {
-			return uploadSource{}, fmt.Errorf("resolve GOOGLE_UPLOAD_ROOT: %w", rootErr)
-		}
-		relative, relErr := filepath.Rel(resolvedRoot, resolved)
-		if relErr != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-			return uploadSource{}, errors.New("local_path must be inside GOOGLE_UPLOAD_ROOT")
-		}
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return uploadSource{}, fmt.Errorf("stat local_path: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return uploadSource{}, errors.New("local_path must reference a regular file")
-	}
-	maxBytes := int64(64 << 20)
-	if configured := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_MAX_BYTES")); configured != "" {
-		if parsed, parseErr := strconv.ParseInt(configured, 10, 64); parseErr == nil && parsed > 0 {
-			maxBytes = parsed
-		}
-	}
-	if info.Size() > maxBytes {
-		return uploadSource{}, fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
+		return uploadSource{}, err
 	}
 	file, err := os.Open(resolved)
 	if err != nil {

@@ -151,7 +151,7 @@ func classifyHTTP(status int, message string, code int, err error) *BackendError
 	case status == http.StatusTooManyRequests:
 		kind, retryable = QuotaRatePolicy, true
 	case status == http.StatusForbidden:
-		if strings.Contains(lowerMessage, "quota") || strings.Contains(lowerMessage, "rate limit") || strings.Contains(lowerMessage, "too many requests") || strings.Contains(lowerMessage, "quota policy") || strings.Contains(lowerMessage, "rate policy") {
+		if strings.Contains(lowerMessage, "quota") || strings.Contains(lowerMessage, "rate limit") || strings.Contains(lowerMessage, "too many requests") || strings.Contains(lowerMessage, "policy") {
 			kind = QuotaRatePolicy
 		} else {
 			kind = Authentication

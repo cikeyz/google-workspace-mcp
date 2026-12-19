@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -166,16 +165,15 @@ func (d *Dispatcher) driveReadContent(ctx context.Context, args map[string]any) 
 	switch mimeType {
 	case "application/vnd.google-apps.document", "application/vnd.google-apps.presentation":
 		response, err = d.API.DoStreamAt(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+id+"/export", url.Values{"mimeType": {"text/plain"}})
+	case "application/vnd.google-apps.drawing":
+		response, err = d.API.DoStreamAt(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+id+"/export", url.Values{"mimeType": {"image/svg+xml"}})
 	case "application/vnd.google-apps.spreadsheet":
 		response, err = d.API.DoStreamAt(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+id+"/export", url.Values{"mimeType": {"text/csv"}})
-	case "application/json", "application/xml":
-		response, err = d.API.DoStream(ctx, http.MethodGet, "/drive/v3/files/"+id, url.Values{"alt": {"media"}})
 	default:
-		if strings.HasPrefix(mimeType, "text/") {
-			response, err = d.API.DoStream(ctx, http.MethodGet, "/drive/v3/files/"+id, url.Values{"alt": {"media"}})
-		} else {
-			return nil, fmt.Errorf("file %q (%s) has no text representation; use google_drive_download", args["file_id"], mimeType)
-		}
+		// Preserve the legacy read-content contract for text-like application
+		// types and unknown media. The caller requested a bounded textual window,
+		// so binary bytes are still sanitized below instead of rejected here.
+		response, err = d.API.DoStream(ctx, http.MethodGet, "/drive/v3/files/"+id, url.Values{"alt": {"media"}})
 	}
 	if err != nil {
 		return nil, err

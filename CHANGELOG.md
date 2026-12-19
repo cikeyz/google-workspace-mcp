@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- No unreleased changes.
+- The v3.0.1 candidate changes below are pending publication.
 
 ## v3.0.1 (unreleased) - Go security baseline and post-port hardening
 

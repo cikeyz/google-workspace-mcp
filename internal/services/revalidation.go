@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -128,49 +127,8 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 // staged operation from probing an arbitrary readable path or retaining a
 // snapshot of a file that commit would reject later.
 func validateUploadPathForSnapshot(d *Dispatcher, path string) error {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return errors.New("local_path is required")
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return fmt.Errorf("resolve local_path: %w", err)
-	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return fmt.Errorf("resolve local_path symlinks: %w", err)
-	}
-	root := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_ROOT"))
-	if d != nil && d.RequireUploadRoot && root == "" {
-		return errors.New("GOOGLE_UPLOAD_ROOT is required for daemon uploads")
-	}
-	if root != "" {
-		resolvedRoot, rootErr := filepath.EvalSymlinks(root)
-		if rootErr != nil {
-			return fmt.Errorf("resolve GOOGLE_UPLOAD_ROOT: %w", rootErr)
-		}
-		relative, relErr := filepath.Rel(resolvedRoot, resolved)
-		if relErr != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-			return errors.New("local_path must be inside GOOGLE_UPLOAD_ROOT")
-		}
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return fmt.Errorf("stat local_path: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("local_path must reference a regular file")
-	}
-	maxBytes := int64(64 << 20)
-	if configured := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_MAX_BYTES")); configured != "" {
-		if parsed, parseErr := strconv.ParseInt(configured, 10, 64); parseErr == nil && parsed > 0 {
-			maxBytes = parsed
-		}
-	}
-	if info.Size() > maxBytes {
-		return fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
-	}
-	return nil
+	_, _, _, err := d.validateUploadPath(path)
+	return err
 }
 
 func revalidationGetter(tool string, args map[string]any) (string, map[string]any, []string) {
