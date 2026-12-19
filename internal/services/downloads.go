@@ -27,6 +27,7 @@ var unsafeDownloadName = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
 var reservedDownloadName = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$`)
 
 const defaultDownloadMaxBytes int64 = 512 << 20
+const maxDownloadLimit int64 = 1<<63 - 2
 
 func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (any, error) {
 	id, err := escapedID(args, "file_id")
@@ -453,7 +454,7 @@ func downloadDirectory() (string, error) {
 
 func configuredDownloadMaxBytes() int64 {
 	if value := strings.TrimSpace(os.Getenv("GOOGLE_DOWNLOAD_MAX_BYTES")); value != "" {
-		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil && parsed > 0 {
+		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil && parsed > 0 && parsed <= maxDownloadLimit {
 			return parsed
 		}
 	}
