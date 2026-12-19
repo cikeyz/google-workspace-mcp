@@ -50,7 +50,8 @@
       "unsupported_hosted_capability",
       "transport_timeout_or_connection_error",
       "dns_or_tls_error",
-      "http_502_503_504_after_bounded_retry"
+      "http_502_503_504_after_bounded_retry",
+      "malformed_hosted_result"
     ],
     "auto_fallback_forbidden_on": [
       "http_429_rate_or_quota_limit",

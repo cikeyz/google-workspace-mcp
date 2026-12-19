@@ -100,6 +100,29 @@ func TestPersistingTokenSourceFailsWhenNewRefreshTokenCannotPersist(t *testing.T
 	}
 }
 
+func TestPersistingTokenSourceUpdatesTemplateAfterPersist(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "token.json")
+	source := &persistingTokenSource{
+		source: staticTokenSource{token: &oauth2.Token{
+			AccessToken:  "access",
+			TokenType:    "Bearer",
+			RefreshToken: "refresh",
+		}},
+		path:     path,
+		template: tokenEnvelope{RefreshToken: "refresh"},
+	}
+	if _, err := source.Token(); err != nil {
+		t.Fatal(err)
+	}
+	if source.template.AccessToken != "access" || source.template.AccessTokenAlias != "access" {
+		t.Fatalf("template was not updated after persistence: %#v", source.template)
+	}
+	if _, err := source.Token(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func readTokenFromBytes(raw tokenEnvelope) (*tokenEnvelope, error) {
 	access := firstNonEmpty(raw.AccessToken, raw.AccessTokenAlias)
 	if access == "" && raw.RefreshToken == "" {

@@ -36,7 +36,7 @@ The Go runtime exposes standalone stdio plus a shared Streamable HTTP daemon and
 4. **Add only genuinely new capabilities:** Mint `google_<product>_<action>` tools only for unique hosted-only capabilities or user-level REST gaps.
 5. **Backend preference and fallback rules:**
    - Preferred backend: `hosted_mcp` for supported standard capabilities; `local_rest` for hosted gaps, local-file publication (`google_drive_download`, `google_drive_revision_download`, `google_gmail_attachment_download`), and v2.6 Drive hardening contracts (`google_drive_upload`, `google_drive_replace_content`, `google_drive_share`, `google_drive_copy`, `google_drive_update`, `google_drive_create_file`); `local_control` for `google_auth_status` and `google_write_*`.
-   - Automatic read fallback is allowed only for unsupported hosted capabilities and genuine transport or upstream availability failures (timeouts, DNS/TLS, connection resets, HTTP 502/503/504 after bounded retry).
+   - Automatic read fallback is allowed only for unsupported hosted capabilities, malformed hosted list envelopes, and genuine transport or upstream availability failures (timeouts, DNS/TLS, connection resets, HTTP 502/503/504 after bounded retry).
    - Automatic fallback is forbidden on HTTP 429, HTTP 403 quota/policy errors, HTTP 401 auth errors, HTTP 400 argument errors, elicitation denials, and MCP protocol errors such as `-32020`.
    - Quota-triggered REST fallback requires explicit operator opt-in and stays read-only.
    - Writes preserve the `stage -> review -> commit/cancel` safety flow and never auto-fail over after an uncertain commit response.
