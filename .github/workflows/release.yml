@@ -4,9 +4,18 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish or rebuild
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
 jobs:
   verify:
@@ -14,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.RELEASE_TAG }}
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
@@ -29,8 +39,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          expected="${GITHUB_REF_NAME#v}"
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          expected="${RELEASE_TAG#v}"
           actual="$(go run ./cmd/google-workspace version)"
           test "$actual" = "$expected"
       - name: Check formatting
@@ -59,6 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@v5
@@ -72,8 +83,8 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          target="google-workspace-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}"
+          version="${RELEASE_TAG#v}"
+          target="google-workspace-${RELEASE_TAG}-${GOOS}-${GOARCH}"
           binary="google-workspace"
           if [[ "$GOOS" == "windows" ]]; then
             binary="${binary}.exe"
@@ -106,6 +117,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 1
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -116,7 +132,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "${GITHUB_REF_NAME}" dist/* \
+          gh release create "${RELEASE_TAG}" dist/* \
             --verify-tag \
-            --title "Google Workspace MCP ${GITHUB_REF_NAME}" \
+            --title "Google Workspace MCP ${RELEASE_TAG}" \
             --generate-notes
