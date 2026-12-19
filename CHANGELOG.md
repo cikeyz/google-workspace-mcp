@@ -20,6 +20,14 @@
   cannot be persisted. Existing release reruns verify the tag commit and remove
   stale release assets before upload.
 
+## v3.0.1 (2026-12-19) - Go security baseline
+
+- Pinned the supported toolchain to Go 1.27.5, which includes fixes for the
+  standard-library vulnerabilities reported against Go 1.27.0.
+- Added race-detector and `govulncheck` results to the release validation record.
+- Enabled and verified the documented Google-hosted MCP APIs for the live
+  authenticated canary without changing Workspace data.
+
 ## v3.0.0 (2026-12-19) - native Go runtime
 
 See the [curated release notes](docs/releases/v3.0.0.md) for the migration,

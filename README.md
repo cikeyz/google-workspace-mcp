@@ -5,8 +5,8 @@
 </p>
 
 <p align="center">
-  <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-00ADD8.svg?logo=go&logoColor=white">
-  <img alt="Version" src="https://img.shields.io/badge/version-v3.0.0-blue.svg?logo=git&logoColor=white">
+  <img alt="Go 1.27.5" src="https://img.shields.io/badge/go-1.27.5-00ADD8.svg?logo=go&logoColor=white">
+  <img alt="Version" src="https://img.shields.io/badge/version-v3.0.1-blue.svg?logo=git&logoColor=white">
   <a href="https://deepwiki.com/cikeyz/google-workspace-mcp"><img alt="Ask DeepWiki" src="https://deepwiki.com/badge.svg"></a>
 </p>
 
@@ -31,7 +31,7 @@
 </p>
 
 > [!NOTE]
-> v3.0.0 is the native Go release. It removes the retired Python deployment,
+> v3.0.1 is the current native Go release. It removes the retired Python deployment,
 > keeps the existing Workspace tool names, and adds Streamable HTTP daemon and
 > stdio shim transports for local and VPS use.
 >
@@ -109,7 +109,7 @@ deployment path.
 
 ### Requirements
 
-- Go 1.27 or newer
+- Go 1.27.5 or newer
 - A Google Cloud project with the 11 Workspace APIs enabled and a Desktop
   OAuth client
 - An MCP client that can launch stdio
@@ -310,7 +310,7 @@ an authenticated state home and should be run against an isolated fixture.
 
 ## Releases
 
-The current release is [v3.0.0](https://github.com/cikeyz/google-workspace-mcp/releases/tag/v3.0.0).
+The current release is [v3.0.1](https://github.com/cikeyz/google-workspace-mcp/releases/tag/v3.0.1).
 It is a breaking runtime release because the supported implementation is now
 the Go binary. The public tool names, OAuth state layout, and staged-write
 contract remain compatible. Stdio remains available, and Streamable HTTP is
