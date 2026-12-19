@@ -154,7 +154,10 @@ func (d *Dispatcher) universalSearch(ctx context.Context, args map[string]any) (
 	if values, ok := args["sources"].([]any); ok && len(values) > 0 {
 		sources = sources[:0]
 		for _, value := range values {
-			if source, ok := value.(string); ok && (source == "drive" || source == "gmail" || source == "calendar" || source == "people" || source == "chat") {
+			if source, ok := value.(string); ok && (source == "drive" || source == "gmail" || source == "calendar" || source == "people" || source == "contacts" || source == "chat") {
+				if source == "contacts" {
+					source = "people"
+				}
 				sources = append(sources, source)
 			}
 		}
@@ -176,7 +179,7 @@ func (d *Dispatcher) universalSearch(ctx context.Context, args map[string]any) (
 			var err error
 			switch source {
 			case "drive":
-				result, err = d.callLocal(ctx, "google_drive_search", map[string]any{"query": query, "max_results": cap})
+				result, err = d.callLocal(ctx, "google_drive_search", map[string]any{"query": universalDriveQuery(query), "max_results": cap})
 				result = normalizeLegacyResult("google_drive_search", nil, result)
 			case "gmail":
 				result, err = d.callLocal(ctx, "google_gmail_search", map[string]any{"query": query, "max_results": cap})
@@ -206,6 +209,12 @@ func (d *Dispatcher) universalSearch(ctx context.Context, args map[string]any) (
 		}
 	}
 	return map[string]any{"query": query, "sources_queried": sources, "results": results, "errors": errorsBySource, "result_count": total}, nil
+}
+
+func universalDriveQuery(query string) string {
+	escaped := strings.ReplaceAll(query, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `'`, `\'`)
+	return "fullText contains '" + escaped + "'"
 }
 
 func minInt(a, b int) int {

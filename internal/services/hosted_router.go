@@ -260,13 +260,13 @@ func hostedReadArgs(legacyName, hostedName string, args map[string]any) (map[str
 		delete(result, "page_token")
 	}
 	if value, ok := args["max_results"]; ok {
-		// Google hosted connectors use pageSize for list/search tools. Gmail's
-		// search tools retain maxResults in their published contract.
-		if strings.HasPrefix(hostedName, "search_") && strings.Contains(legacyName, "gmail") {
+		// Google hosted connectors use pageSize for list/search tools. People
+		// search_contacts is the exception and publishes maxResults.
+		result["pageSize"] = value
+		delete(result, "maxResults")
+		if legacyName == "google_people_search_contacts" {
 			result["maxResults"] = value
-		} else {
-			result["pageSize"] = value
-			delete(result, "maxResults")
+			delete(result, "pageSize")
 		}
 		delete(result, "max_results")
 	}
@@ -290,12 +290,58 @@ func hostedReadArgs(legacyName, hostedName string, args map[string]any) (map[str
 			result["timeMax"] = value
 			delete(result, "end")
 		}
-	case "google_calendar_suggest_time":
-		for legacy, hosted := range map[string]string{"time_min": "timeMin", "time_max": "timeMax", "duration_minutes": "durationMinutes", "calendar_ids": "calendarIds"} {
-			if value, ok := args[legacy]; ok {
-				result[hosted] = value
-				delete(result, legacy)
+	case "google_tasks_list":
+		// Hosted Tasks uses a structured filter. The legacy contract's date
+		// bounds and show_hidden flag have no equivalent, so keep those calls
+		// on the local REST path instead of sending invalid fields upstream.
+		if _, ok := args["show_hidden"]; ok {
+			return nil, false
+		}
+		if _, ok := args["due_min"]; ok {
+			return nil, false
+		}
+		if _, ok := args["due_max"]; ok {
+			return nil, false
+		}
+		filter := map[string]any{}
+		if value, ok := args["tasklist_id"]; ok {
+			id, ok := value.(string)
+			if !ok {
+				return nil, false
 			}
+			if id == "@default" {
+				id = "~default"
+			}
+			filter["taskListId"] = id
+			delete(result, "tasklistId")
+		}
+		if value, ok := args["show_completed"]; ok && value != nil {
+			completed, ok := value.(bool)
+			if !ok {
+				return nil, false
+			}
+			if completed {
+				filter["state"] = "ALL"
+			} else {
+				filter["state"] = "UNCOMPLETED"
+			}
+			delete(result, "showCompleted")
+		}
+		if value, ok := args["show_deleted"]; ok && value != nil {
+			deleted, ok := value.(bool)
+			if !ok {
+				return nil, false
+			}
+			filter["includeDeleted"] = deleted
+			delete(result, "showDeleted")
+		}
+		if len(filter) > 0 {
+			result["filter"] = filter
+		}
+	case "google_chat_search_conversations":
+		if value, ok := args["query"]; ok {
+			result["spaceNameQuery"] = value
+			delete(result, "query")
 		}
 	}
 	return result, true
@@ -321,7 +367,6 @@ var hostedReadArgumentAllowlist = map[string]map[string]bool{
 	"google_calendar_list":             allowArgs("start", "end", "max_results", "page_token", "q", "time_zone", "calendar_id"),
 	"google_calendar_list_calendars":   allowArgs("max_results", "page_token"),
 	"google_calendar_search_events":    allowArgs("q", "start", "end", "calendar_id", "max_results", "page_token"),
-	"google_calendar_suggest_time":     allowArgs("time_min", "time_max", "duration_minutes", "calendar_ids"),
 	"google_people_profile":            allowArgs(),
 	"google_people_search_contacts":    allowArgs("query", "max_results"),
 	"google_slides_get":                allowArgs("presentation_id"),
@@ -330,7 +375,7 @@ var hostedReadArgumentAllowlist = map[string]map[string]bool{
 	"google_tasks_lists":               allowArgs("page_token"),
 	"google_chat_members":              allowArgs("space_name", "max_results", "page_token"),
 	"google_chat_messages":             allowArgs("space_name", "max_results", "page_token", "filter_", "order_by"),
-	"google_chat_search_conversations": allowArgs("query", "max_results"),
+	"google_chat_search_conversations": allowArgs("query", "max_results", "page_token"),
 }
 
 func allowArgs(names ...string) map[string]bool {

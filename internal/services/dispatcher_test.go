@@ -385,6 +385,59 @@ func TestHostedReadArgsMapsCalendarWindows(t *testing.T) {
 	}
 }
 
+func TestHostedReadArgsUsesProductPaginationFields(t *testing.T) {
+	gmail, supported := hostedReadArgs("google_gmail_search_threads", "search_threads", map[string]any{"query": "in:inbox", "max_results": 7})
+	if !supported || gmail["pageSize"] != 7 || gmail["maxResults"] != nil {
+		t.Fatalf("Gmail hosted arguments = %#v, supported = %v", gmail, supported)
+	}
+
+	people, supported := hostedReadArgs("google_people_search_contacts", "search_contacts", map[string]any{"query": "Carl", "max_results": 7})
+	if !supported || people["maxResults"] != 7 || people["pageSize"] != nil {
+		t.Fatalf("People hosted arguments = %#v, supported = %v", people, supported)
+	}
+
+	chat, supported := hostedReadArgs("google_chat_search_conversations", "search_conversations", map[string]any{"query": "project", "max_results": 7, "page_token": "next"})
+	if !supported || chat["spaceNameQuery"] != "project" || chat["pageSize"] != 7 || chat["pageToken"] != "next" || chat["query"] != nil {
+		t.Fatalf("Chat hosted arguments = %#v, supported = %v", chat, supported)
+	}
+}
+
+func TestHostedReadArgsMapsTasksFilter(t *testing.T) {
+	args, supported := hostedReadArgs("google_tasks_list", "list_tasks", map[string]any{
+		"tasklist_id":    "@default",
+		"max_results":    7,
+		"show_completed": false,
+		"show_deleted":   true,
+	})
+	if !supported || args["pageSize"] != 7 || args["tasklistId"] != nil || args["showCompleted"] != nil || args["showDeleted"] != nil {
+		t.Fatalf("Tasks hosted arguments = %#v, supported = %v", args, supported)
+	}
+	filter, ok := args["filter"].(map[string]any)
+	if !ok || filter["taskListId"] != "~default" || filter["state"] != "UNCOMPLETED" || filter["includeDeleted"] != true {
+		t.Fatalf("Tasks hosted filter = %#v", args["filter"])
+	}
+
+	if _, supported := hostedReadArgs("google_tasks_list", "list_tasks", map[string]any{"tasklist_id": "@default", "due_min": "2026-12-20"}); supported {
+		t.Fatal("legacy date bounds must remain on local Tasks REST")
+	}
+}
+
+func TestHostedReadArgsKeepsCalendarSuggestTimeLocal(t *testing.T) {
+	if _, supported := hostedReadArgs("google_calendar_suggest_time", "suggest_time", map[string]any{
+		"time_min":         "2026-12-20T09:00:00Z",
+		"time_max":         "2026-12-20T13:00:00Z",
+		"duration_minutes": 30,
+	}); supported {
+		t.Fatal("calendar suggest_time must remain on the local REST contract because hosted uses attendee emails")
+	}
+}
+
+func TestUniversalDriveQueryUsesFullTextSyntax(t *testing.T) {
+	if got, want := universalDriveQuery("MCP's\\notes"), `fullText contains 'MCP\'s\\notes'`; got != want {
+		t.Fatalf("universal Drive query = %q, want %q", got, want)
+	}
+}
+
 func TestSheetsSafetyValidationRestored(t *testing.T) {
 	d := New(nil)
 	canonicalArgs := map[string]any{

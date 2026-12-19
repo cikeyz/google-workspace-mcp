@@ -675,7 +675,7 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 		"google_calendar_list_calendars":   {"items", "calendars"},
 		"google_people_contacts":           {"connections"},
 		"google_people_search":             {"people"},
-		"google_people_search_contacts":    {"people"},
+		"google_people_search_contacts":    {"people", "results"},
 		"google_tasks_lists":               {"items", "taskLists"},
 		"google_tasks_list":                {"items", "tasks"},
 		"google_chat_spaces":               {"spaces"},
