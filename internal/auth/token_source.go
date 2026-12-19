@@ -140,6 +140,9 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 	if !token.Expiry.IsZero() {
 		payload.Expiry = token.Expiry.UTC().Format(time.RFC3339)
 	}
+	if tokenEnvelopeMatches(s.template, payload) {
+		return token, nil
+	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return token, fmt.Errorf("encode refreshed OAuth token: %w", err)
@@ -156,6 +159,14 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 		slog.Warn("could not persist refreshed OAuth token; continuing with in-memory token", "path", s.path, "error", err)
 	}
 	return token, nil
+}
+
+func tokenEnvelopeMatches(left, right tokenEnvelope) bool {
+	return left.AccessToken == right.AccessToken &&
+		left.AccessTokenAlias == right.AccessTokenAlias &&
+		left.TokenType == right.TokenType &&
+		left.RefreshToken == right.RefreshToken &&
+		left.Expiry == right.Expiry
 }
 
 func firstNonEmpty(values ...string) string {

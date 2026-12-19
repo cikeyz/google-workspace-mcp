@@ -222,3 +222,42 @@ func TestResumableUploadQueriesStatusWhen308HasNoRange(t *testing.T) {
 		t.Fatalf("puts=%d result=%#v", putCount, result)
 	}
 }
+
+func TestResumableUploadQueriesCompletionAfterFinal308(t *testing.T) {
+	putCount := 0
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Query().Get("uploadType") == "resumable":
+			w.Header().Set("Location", server.URL+"/session")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/session":
+			putCount++
+			body, _ := io.ReadAll(r.Body)
+			if putCount == 1 {
+				if string(body) != "hello" || r.Header.Get("Content-Range") != "bytes 0-4/5" {
+					t.Fatalf("chunk body=%q range=%q", body, r.Header.Get("Content-Range"))
+				}
+				w.Header().Set("Range", "bytes=0-4")
+				w.WriteHeader(http.StatusPermanentRedirect)
+				return
+			}
+			if len(body) != 0 || r.Header.Get("Content-Range") != "bytes */5" {
+				t.Fatalf("completion query body=%q range=%q", body, r.Header.Get("Content-Range"))
+			}
+			_, _ = w.Write([]byte(`{"id":"file-1"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := New(server.Client())
+	client.BaseURL = server.URL
+	result, err := client.ResumableUpload(context.Background(), http.MethodPost, "/drive/v3/files", nil, map[string]any{"name": "demo"}, "text/plain", []byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if putCount != 2 || result["id"] != "file-1" {
+		t.Fatalf("puts=%d result=%#v", putCount, result)
+	}
+}

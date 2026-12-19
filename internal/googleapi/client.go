@@ -221,12 +221,12 @@ func (c *Client) ResumableUploadReader(ctx context.Context, method, endpoint str
 			if int64(nextOffset) == offset {
 				// A 308 without Range does not report progress. Query the
 				// session before deciding that the upload is stuck.
-				_, statusOffset, statusDone, statusErr := c.uploadResumableChunk(ctx, location, contentType, nil, int(offset), int(size))
+				statusResult, statusOffset, statusDone, statusErr := c.uploadResumableChunk(ctx, location, contentType, nil, int(offset), int(size))
 				if statusErr != nil {
 					return nil, statusErr
 				}
 				if statusDone {
-					return nil, errors.New("resumable upload status unexpectedly completed without a response")
+					return statusResult, nil
 				}
 				if statusOffset <= int(offset) || int64(statusOffset) > size {
 					return nil, fmt.Errorf("resumable upload made no progress at offset %d", offset)
@@ -240,6 +240,16 @@ func (c *Client) ResumableUploadReader(ctx context.Context, method, endpoint str
 			chunk = chunk[consumed:]
 			offset = int64(nextOffset)
 		}
+	}
+	// A server may acknowledge the final chunk with 308 before returning the
+	// completion resource. Query the session once so a fully persisted upload
+	// is not reported as an ambiguous failure.
+	result, _, done, err := c.uploadResumableChunk(ctx, location, contentType, nil, int(size), int(size))
+	if err != nil {
+		return nil, err
+	}
+	if done {
+		return result, nil
 	}
 	return nil, errors.New("resumable upload ended without a completion response")
 }
