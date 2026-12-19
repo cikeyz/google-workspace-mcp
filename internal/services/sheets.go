@@ -47,5 +47,10 @@ func (d *Dispatcher) sheetsConditionalFormats(ctx context.Context, args map[stri
 	if err != nil {
 		return nil, err
 	}
-	return d.getAt(ctx, "https://sheets.googleapis.com", "/v4/spreadsheets/"+id, url.Values{"includeGridData": {"true"}})
+	// Conditional formats are spreadsheet metadata. Request only the sheet
+	// properties and rules instead of includeGridData, which can expand a
+	// large workbook into an unbounded response and exhaust an MCP session.
+	return d.getAt(ctx, "https://sheets.googleapis.com", "/v4/spreadsheets/"+id, url.Values{
+		"fields": {"sheets(properties(sheetId,title),conditionalFormats)"},
+	})
 }

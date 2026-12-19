@@ -375,13 +375,37 @@ func TestHostedReadArgsKeepsContractSensitiveReadsLocal(t *testing.T) {
 	}
 }
 
-func TestHostedReadArgsMapsCalendarWindows(t *testing.T) {
-	args, supported := hostedReadArgs("google_calendar_list", "list_events", map[string]any{"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"})
-	if !supported || args["timeMin"] == nil || args["timeMax"] == nil {
-		t.Fatalf("calendar arguments = %#v, supported = %v", args, supported)
+func TestHostedReadArgsKeepsCalendarListContractLocal(t *testing.T) {
+	for _, args := range []map[string]any{
+		{"start": "2026-01-01T00:00:00Z"},
+		{"end": "2026-01-02T00:00:00Z"},
+		{"q": "birthday"},
+		{"calendar_id": "primary"},
+		{"time_zone": "Asia/Manila"},
+	} {
+		if _, supported := hostedReadArgs("google_calendar_list", "list_events", args); supported {
+			t.Fatalf("calendar list arguments must remain local: %#v", args)
+		}
 	}
-	if _, ok := args["start"]; ok {
-		t.Fatalf("legacy start argument leaked: %#v", args)
+}
+
+func TestHostedReadArgsMapsCalendarSearchQuery(t *testing.T) {
+	args, supported := hostedReadArgs("google_calendar_search_events", "search_events", map[string]any{"q": "birthday", "max_results": 5})
+	if !supported || args["query"] != "birthday" || args["pageSize"] != 5 || args["q"] != nil {
+		t.Fatalf("calendar search hosted arguments = %#v, supported = %v", args, supported)
+	}
+	if _, supported := hostedReadArgs("google_calendar_search_events", "search_events", map[string]any{"q": "birthday", "calendar_id": "primary"}); supported {
+		t.Fatal("calendar-scoped searches must remain on local REST")
+	}
+}
+
+func TestHostedReadArgsKeepsPagedRevisionsLocal(t *testing.T) {
+	args, supported := hostedReadArgs("google_drive_revisions", "list_file_revisions", map[string]any{"file_id": "file-1"})
+	if !supported || args["fileId"] != "file-1" {
+		t.Fatalf("revision arguments = %#v, supported = %v", args, supported)
+	}
+	if _, supported := hostedReadArgs("google_drive_revisions", "list_file_revisions", map[string]any{"file_id": "file-1", "max_results": 2}); supported {
+		t.Fatal("paged revisions must remain on local REST")
 	}
 }
 

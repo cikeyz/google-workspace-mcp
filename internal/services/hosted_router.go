@@ -276,12 +276,47 @@ func hostedReadArgs(legacyName, hostedName string, args map[string]any) (map[str
 			result["orderBy"] = value
 			delete(result, "order")
 		}
+	case "google_drive_revisions":
+		// Hosted list_file_revisions currently accepts only fileId. Preserve
+		// pagination semantics by using local REST when legacy paging is used.
+		if _, ok := args["max_results"]; ok {
+			return nil, false
+		}
+		if _, ok := args["page_token"]; ok {
+			return nil, false
+		}
 	case "google_sheets_metadata":
 		if value, ok := args["include_grid_data"]; ok {
 			result["includeGridData"] = value
 			delete(result, "include_grid_data")
 		}
 	case "google_calendar_list", "google_calendar_search_events":
+		if legacyName == "google_calendar_list" {
+			// The hosted list_events schema currently publishes only its
+			// pagination fields. Calendar windows, query text, calendar scope,
+			// and timezone are supported by the local REST contract, so keep
+			// those calls local instead of sending unknown hosted fields.
+			for _, key := range []string{"start", "end", "q", "calendar_id", "time_zone"} {
+				if _, ok := args[key]; ok {
+					return nil, false
+				}
+			}
+		}
+		if legacyName == "google_calendar_search_events" {
+			if _, ok := args["start"]; ok {
+				return nil, false
+			}
+			if _, ok := args["end"]; ok {
+				return nil, false
+			}
+			if _, ok := args["calendar_id"]; ok {
+				return nil, false
+			}
+			if value, ok := args["q"]; ok {
+				result["query"] = value
+				delete(result, "q")
+			}
+		}
 		if value, ok := args["start"]; ok {
 			result["timeMin"] = value
 			delete(result, "start")
@@ -403,6 +438,7 @@ func (r *HostedRouter) CallCapability(ctx context.Context, capability registry.U
 	if !ok || client == nil {
 		return nil, false, nil
 	}
+	args = hostedCapabilityArgs(capability.ProposedName, args)
 	response, err := client.Call(ctx, "tools/call", map[string]any{
 		"name":      capability.UpstreamTool,
 		"arguments": args,
@@ -420,6 +456,68 @@ func (r *HostedRouter) CallCapability(ctx context.Context, capability registry.U
 		}
 	}
 	return attachHostedProvenance(result, response.Provenance), true, nil
+}
+
+// hostedCapabilityArgs translates stable legacy argument names into the
+// structured contracts published by hosted-only tools. Callers may still pass
+// the upstream names directly, so these mappings are additive.
+func hostedCapabilityArgs(name string, args map[string]any) map[string]any {
+	result := make(map[string]any, len(args)+1)
+	for key, value := range args {
+		result[key] = value
+	}
+	switch name {
+	case "google_chat_search_messages":
+		searchParameters, exists := result["searchParameters"].(map[string]any)
+		if !exists {
+			searchParameters = map[string]any{}
+		}
+		if query, ok := result["query"].(string); ok {
+			if strings.TrimSpace(query) != "" {
+				searchParameters["keywords"] = []string{query}
+			}
+			delete(result, "query")
+		}
+		for legacy, hosted := range map[string]string{
+			"conversation_id":     "conversationId",
+			"conversation_types":  "conversationTypes",
+			"end_time":            "endTime",
+			"has_attachment":      "hasAttachment",
+			"has_link":            "hasLink",
+			"is_unread":           "isUnread",
+			"mentions_me":         "mentionsMe",
+			"space_display_names": "spaceDisplayNames",
+			"start_time":          "startTime",
+		} {
+			if value, ok := result[legacy]; ok {
+				searchParameters[hosted] = value
+				delete(result, legacy)
+			}
+		}
+		if value, ok := result["keywords"]; ok {
+			searchParameters["keywords"] = value
+			delete(result, "keywords")
+		}
+		result["searchParameters"] = searchParameters
+		if value, ok := result["max_results"]; ok {
+			result["pageSize"] = value
+			delete(result, "max_results")
+		}
+		if value, ok := result["page_token"]; ok {
+			result["pageToken"] = value
+			delete(result, "page_token")
+		}
+	case "google_drive_get_shared_drive_metadata":
+		if value, ok := result["drive_id"]; ok {
+			result["sharedDriveId"] = value
+			delete(result, "drive_id")
+		}
+		if value, ok := result["shared_drive_id"]; ok {
+			result["sharedDriveId"] = value
+			delete(result, "shared_drive_id")
+		}
+	}
+	return result
 }
 
 func attachHostedProvenance(result any, provenance hosted.Provenance) any {

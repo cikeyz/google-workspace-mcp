@@ -64,7 +64,13 @@ func LoadTokenSource(ctx context.Context, paths state.Paths) (oauth2.TokenSource
 	if config.ClientID == "" || config.ClientSecret == "" || token.RefreshToken == "" {
 		return nil, fmt.Errorf("%w: incomplete OAuth client or refresh token", ErrCredentialsMissing)
 	}
-	return &persistingTokenSource{source: config.TokenSource(ctx, token.OAuthToken()), path: paths.Token, template: *token}, nil
+	return &persistingTokenSource{
+		source:   config.TokenSource(ctx, token.OAuthToken()),
+		config:   config,
+		context:  ctx,
+		path:     paths.Token,
+		template: *token,
+	}, nil
 }
 
 func readClient(path string) (*oauthClient, error) {
@@ -120,6 +126,8 @@ func (t *tokenEnvelope) OAuthToken() *oauth2.Token {
 type persistingTokenSource struct {
 	mu       sync.Mutex
 	source   oauth2.TokenSource
+	config   *oauth2.Config
+	context  context.Context
 	path     string
 	template tokenEnvelope
 }
@@ -134,6 +142,41 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 	if token == nil {
 		return nil, errors.New("OAuth token source returned an empty token")
 	}
+	return s.persistLocked(token)
+}
+
+// ForceRefresh invalidates the cached access token and obtains a new one from
+// the refresh token. Google can revoke an access token before its recorded
+// expiry, so an HTTP 401 must be able to recover without waiting for expiry.
+func (s *persistingTokenSource) ForceRefresh(ctx context.Context) (*oauth2.Token, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.config == nil {
+		return nil, errors.New("OAuth token source cannot force refresh")
+	}
+	if ctx == nil {
+		ctx = s.context
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	seed := s.template.OAuthToken()
+	seed.Expiry = time.Time{}
+	seed.AccessToken = ""
+	refreshed, err := s.config.TokenSource(ctx, seed).Token()
+	if err != nil {
+		return nil, err
+	}
+	if refreshed == nil {
+		return nil, errors.New("OAuth token refresh returned an empty token")
+	}
+	// Replace the cached source so subsequent requests use the refreshed token
+	// without making an extra refresh call.
+	s.source = s.config.TokenSource(ctx, refreshed)
+	return s.persistLocked(refreshed)
+}
+
+func (s *persistingTokenSource) persistLocked(token *oauth2.Token) (*oauth2.Token, error) {
 	payload := s.template
 	payload.AccessToken = token.AccessToken
 	payload.AccessTokenAlias = token.AccessToken
