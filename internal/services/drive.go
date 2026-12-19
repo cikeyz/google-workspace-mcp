@@ -47,7 +47,34 @@ func (d *Dispatcher) drivePermissions(ctx context.Context, args map[string]any) 
 	if err != nil {
 		return nil, err
 	}
-	return d.get(ctx, "/drive/v3/files/"+id+"/permissions", url.Values{"supportsAllDrives": {"true"}, "fields": {"nextPageToken,permissions(*)"}})
+	const permissionSafetyCap = 2000
+	permissions := make([]any, 0)
+	pageToken := ""
+	for {
+		query := url.Values{"supportsAllDrives": {"true"}, "pageSize": {"100"}, "fields": {"nextPageToken,permissions(*)"}}
+		queryString(query, "pageToken", pageToken)
+		result, err := d.get(ctx, "/drive/v3/files/"+id+"/permissions", query)
+		if err != nil {
+			return nil, err
+		}
+		page, _ := result["permissions"].([]any)
+		permissions = append(permissions, page...)
+		if len(permissions) > permissionSafetyCap {
+			return nil, fmt.Errorf("Drive permission list exceeds safety cap of %d items", permissionSafetyCap)
+		}
+		pageToken = stringArg(result, "nextPageToken", "")
+		if pageToken == "" {
+			break
+		}
+	}
+	return map[string]any{
+		"file_id":         args["file_id"],
+		"permissions":     permissions,
+		"items":           permissions,
+		"next_page_token": "",
+		"has_more":        false,
+		"result_count":    len(permissions),
+	}, nil
 }
 
 func (d *Dispatcher) driveAbout(ctx context.Context, _ map[string]any) (any, error) {

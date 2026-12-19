@@ -293,3 +293,35 @@ func TestDriveGetRequestsSafetyAndTimestampFields(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDrivePermissionsPaginateWithSafetyCap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("pageSize") != "100" {
+			t.Fatalf("pageSize = %q", r.URL.Query().Get("pageSize"))
+		}
+		page := r.URL.Query().Get("pageToken")
+		switch page {
+		case "":
+			_, _ = w.Write([]byte(`{"permissions":[{"id":"p1"}],"nextPageToken":"page-2"}`))
+		case "page-2":
+			_, _ = w.Write([]byte(`{"permissions":[{"id":"p2"}]}`))
+		default:
+			t.Fatalf("unexpected page token %q", page)
+		}
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	result, err := New(api).Call(context.Background(), "google_drive_permissions", map[string]any{"file_id": "file-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := result.(map[string]any)
+	if object["file_id"] != "file-1" || object["result_count"] != 2 {
+		t.Fatalf("permissions envelope = %#v", object)
+	}
+	permissions := object["permissions"].([]any)
+	if len(permissions) != 2 || permissions[0].(map[string]any)["id"] != "p1" || permissions[1].(map[string]any)["id"] != "p2" {
+		t.Fatalf("permissions = %#v", permissions)
+	}
+}
