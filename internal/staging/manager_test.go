@@ -1,0 +1,117 @@
+package staging
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func TestStageDoesNotApplyAndCommitIsExplicit(t *testing.T) {
+	called := false
+	m := New(time.Hour, 2)
+	stage, err := m.Stage(Operation{
+		ID:   "one",
+		Tool: "write",
+		Apply: func(context.Context) (any, error) {
+			called = true
+			return "ok", nil
+		},
+	})
+	if err != nil || !stage.Staged || called {
+		t.Fatalf("stage = %#v, err = %v, called = %v", stage, err, called)
+	}
+	if stage.NextStep == "" {
+		t.Fatal("stage envelope does not explain the review and commit flow")
+	}
+	commit, err := m.Commit(context.Background(), "one")
+	if err != nil || !commit.Applied || !called || commit.Result != "ok" {
+		t.Fatalf("commit = %#v, err = %v, called = %v", commit, err, called)
+	}
+	if _, err := m.Commit(context.Background(), "one"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second commit error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestUnsupportedCommitKeepsOperation(t *testing.T) {
+	m := New(time.Hour, 1)
+	if _, err := m.Stage(Operation{ID: "one", Tool: "unsupported"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := m.Commit(context.Background(), "one")
+	if err != nil || !result.Unsupported || result.Applied || result.OperationID != "one" || result.Tool != "unsupported" || result.Error == "" {
+		t.Fatalf("result = %#v, err = %v", result, err)
+	}
+	if got := len(m.List().Operations); got != 1 {
+		t.Fatalf("operations = %d, want 1", got)
+	}
+}
+
+func TestListPreservesStageOrderAndClonesReviewData(t *testing.T) {
+	m := New(time.Hour, 3)
+	preview := map[string]any{"nested": map[string]any{"value": "before"}}
+	checks := []string{"resource exists"}
+	if _, err := m.Stage(Operation{ID: "first", Tool: "one", Preview: preview, Checks: checks}); err != nil {
+		t.Fatal(err)
+	}
+	preview["nested"].(map[string]any)["value"] = "after"
+	checks[0] = "changed"
+	if _, err := m.Stage(Operation{ID: "second", Tool: "two"}); err != nil {
+		t.Fatal(err)
+	}
+	listed := m.List().Operations
+	if got := []string{listed[0].OperationID, listed[1].OperationID}; !reflect.DeepEqual(got, []string{"first", "second"}) {
+		t.Fatalf("order = %#v", got)
+	}
+	if got := listed[0].Preview.(map[string]any)["nested"].(map[string]any)["value"]; got != "before" {
+		t.Fatalf("preview value = %v, want before", got)
+	}
+	if got := listed[0].Checks[0]; got != "resource exists" {
+		t.Fatalf("checks = %#v", listed[0].Checks)
+	}
+}
+
+func TestCapacityAndCancellation(t *testing.T) {
+	m := New(time.Hour, 1)
+	if _, err := m.Stage(Operation{ID: "one", Tool: "write"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Stage(Operation{ID: "two", Tool: "write"}); err == nil {
+		t.Fatal("stage over capacity succeeded")
+	}
+	cancel, err := m.Cancel("one")
+	if err != nil || !cancel.Cancelled || cancel.Tool != "write" {
+		t.Fatalf("cancel = %#v, err = %v", cancel, err)
+	}
+	if _, err := m.Cancel("one"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second cancel error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestExpiredOperationsArePurged(t *testing.T) {
+	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	m := New(time.Hour, 2)
+	m.now = func() time.Time { return now }
+	if _, err := m.Stage(Operation{ID: "expired", Tool: "write", StagedAt: now.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(m.List().Operations); got != 0 {
+		t.Fatalf("operations = %d, want 0", got)
+	}
+}
+
+func TestGeneratedOperationIDsArePresentAndDistinct(t *testing.T) {
+	m := New(time.Hour, 2)
+	one, err := m.Stage(Operation{Tool: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := m.Stage(Operation{Tool: "two"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.OperationID == "" || two.OperationID == "" || one.OperationID == two.OperationID {
+		t.Fatalf("IDs = %q, %q", one.OperationID, two.OperationID)
+	}
+}
