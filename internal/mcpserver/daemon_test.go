@@ -204,6 +204,28 @@ func TestStreamableHTTPHandlerAdvertisesTools(t *testing.T) {
 	}
 }
 
+func TestStreamableHTTPHandlerRejectsCrossOriginRequests(t *testing.T) {
+	server := NewWithManagerAndDispatcher(staging.New(staging.DefaultTTL, staging.DefaultCapacity), services.New(nil), nil)
+	httpServer := httptest.NewServer(server.HTTPHandler())
+	defer httpServer.Close()
+	requestBody := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"origin-test","version":"1"}}}`)
+	request, err := http.NewRequest(http.MethodPost, httpServer.URL, requestBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	request.Header.Set("Origin", "https://malicious.example")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin status = %d, want %d", response.StatusCode, http.StatusForbidden)
+	}
+}
+
 func TestStdioShimUsesNegotiatedVersionInsteadOfForcingLatest(t *testing.T) {
 	var headers []string
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

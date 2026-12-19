@@ -48,6 +48,7 @@ func (s *Server) HTTPHandler() http.Handler {
 		JSONResponse:                 true,
 		PropagateRequestCancellation: true,
 		MaxRequestBodyBytes:          32 << 20,
+		CrossOriginProtection:        http.NewCrossOriginProtection(),
 	})
 }
 
