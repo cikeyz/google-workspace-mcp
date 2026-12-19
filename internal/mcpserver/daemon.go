@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	defaultDaemonAddress = "127.0.0.1:8765"
+	defaultDaemonAddress  = "127.0.0.1:8765"
+	daemonShutdownTimeout = 5 * time.Second
 )
 
 // HTTPHandler exposes one server instance through the MCP Streamable HTTP
@@ -79,16 +80,38 @@ func (s *Server) RunDaemon(ctx context.Context, address string) error {
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
 	}
+	return serveDaemon(ctx, server, listener)
+}
+
+func serveDaemon(ctx context.Context, server *http.Server, listener net.Listener) error {
+	shutdownDone := make(chan error, 1)
+	shutdownStopped := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		select {
+		case <-ctx.Done():
+		case <-shutdownStopped:
+			return
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), daemonShutdownTimeout)
 		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
+		shutdownErr := server.Shutdown(shutdownCtx)
+		if shutdownErr != nil {
+			if closeErr := server.Close(); closeErr != nil {
+				shutdownErr = fmt.Errorf("graceful shutdown: %w; force close: %v", shutdownErr, closeErr)
+			}
+		}
+		shutdownDone <- shutdownErr
 	}()
-	err = server.Serve(listener)
-	if errors.Is(err, http.ErrServerClosed) || errors.Is(ctx.Err(), context.Canceled) {
+	err := server.Serve(listener)
+	if ctx.Err() != nil || errors.Is(err, http.ErrServerClosed) {
+		if ctx.Err() != nil {
+			return <-shutdownDone
+		}
+		close(shutdownStopped)
 		return nil
 	}
+	close(shutdownStopped)
+	_ = server.Close()
 	return err
 }
 
@@ -142,6 +165,8 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 	var sessionID string
 	var negotiatedVersion string
 	var sessionMu sync.Mutex
+	var pendingMu sync.Mutex
+	pending := make(map[string]context.CancelFunc)
 	var outputMu sync.Mutex
 	var requests sync.WaitGroup
 	initialized := false
@@ -150,10 +175,34 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 		if len(line) == 0 {
 			continue
 		}
+		if requestID, ok := shimCancelRequestID(line); ok {
+			pendingMu.Lock()
+			cancel := pending[requestID]
+			pendingMu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			continue
+		}
 		lineCopy := append([]byte(nil), line...)
+		requestCtx, requestCancel := context.WithCancel(ctx)
+		requestID, hasRequestID := shimRequestID(lineCopy)
+		if hasRequestID {
+			pendingMu.Lock()
+			pending[requestID] = requestCancel
+			pendingMu.Unlock()
+		}
 		handle := func() {
+			defer func() {
+				if hasRequestID {
+					pendingMu.Lock()
+					delete(pending, requestID)
+					pendingMu.Unlock()
+				}
+				requestCancel()
+			}()
 			requestLine := lineCopy
-			request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(requestLine))
+			request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, bytes.NewReader(requestLine))
 			if err != nil {
 				outputMu.Lock()
 				defer outputMu.Unlock()
@@ -244,6 +293,43 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 	}
 	requests.Wait()
 	return nil
+}
+
+func shimRequestID(line []byte) (string, bool) {
+	var message map[string]any
+	if err := json.Unmarshal(line, &message); err != nil {
+		return "", false
+	}
+	id, ok := message["id"]
+	if !ok || id == nil {
+		return "", false
+	}
+	encoded, err := json.Marshal(id)
+	if err != nil {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+func shimCancelRequestID(line []byte) (string, bool) {
+	var message struct {
+		Method string `json:"method"`
+		Params struct {
+			RequestID json.RawMessage `json:"requestId"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(line, &message); err != nil || message.Method != "$/cancelRequest" || len(message.Params.RequestID) == 0 {
+		return "", false
+	}
+	var id any
+	if err := json.Unmarshal(message.Params.RequestID, &id); err != nil || id == nil {
+		return "", false
+	}
+	encoded, err := json.Marshal(id)
+	if err != nil {
+		return "", false
+	}
+	return string(encoded), true
 }
 
 func shimProtocolVersion(line []byte, negotiated string) string {
