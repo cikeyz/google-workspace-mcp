@@ -2,8 +2,8 @@
   "schema_version": "1.0.0",
   "source": {
     "server_name": "google-workspace",
-    "release_version": "3.0.0",
-    "runtime_version": "go-1.27",
+    "release_version": "3.0.1",
+    "runtime_version": "go-1.27.5",
     "source_file": "internal/registry/manifest.json",
     "generator": "go:embed"
   },
