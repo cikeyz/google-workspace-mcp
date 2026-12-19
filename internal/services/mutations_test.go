@@ -174,3 +174,58 @@ func TestDrivePageSizesStayWithinGoogleLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestDriveRecentHonorsOrderDriveAndFullArguments(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/drive/v3/files" {
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("orderBy"); got != "modifiedByMeTime desc" {
+			t.Fatalf("orderBy = %q", got)
+		}
+		if got := r.URL.Query().Get("driveId"); got != "drive-1" {
+			t.Fatalf("driveId = %q", got)
+		}
+		if got := r.URL.Query().Get("corpora"); got != "drive" {
+			t.Fatalf("corpora = %q", got)
+		}
+		if got := r.URL.Query().Get("includeItemsFromAllDrives"); got != "true" {
+			t.Fatalf("includeItemsFromAllDrives = %q", got)
+		}
+		if !strings.Contains(r.URL.Query().Get("fields"), "files(*)") || !strings.Contains(r.URL.Query().Get("fields"), "incompleteSearch") {
+			t.Fatalf("fields = %q", r.URL.Query().Get("fields"))
+		}
+		_, _ = w.Write([]byte(`{"files":[],"incompleteSearch":true}`))
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	result, err := New(api).Call(context.Background(), "google_drive_recent", map[string]any{"order": "modifiedByMeTime", "drive_id": "drive-1", "full": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := result.(map[string]any)
+	if object["incomplete_search"] != true {
+		t.Fatalf("result = %#v", object)
+	}
+}
+
+func TestDriveSearchRequestsIncompleteSearchField(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fields := r.URL.Query().Get("fields")
+		if !strings.Contains(fields, "incompleteSearch") {
+			t.Fatalf("fields = %q", fields)
+		}
+		_, _ = w.Write([]byte(`{"files":[],"incompleteSearch":false}`))
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	result, err := New(api).Call(context.Background(), "google_drive_search", map[string]any{"query": "name contains 'report'"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["incomplete_search"] != false {
+		t.Fatalf("result = %#v", result)
+	}
+}

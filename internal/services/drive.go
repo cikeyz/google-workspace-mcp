@@ -16,9 +16,9 @@ func (d *Dispatcher) driveSearch(ctx context.Context, args map[string]any) (any,
 	queryInt(query, "pageSize", boundedPageSize(args, "max_results", 10, 1000))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	if boolArg(args, "full", false) {
-		query.Set("fields", "nextPageToken,files(*)")
+		query.Set("fields", "nextPageToken,incompleteSearch,files(*)")
 	} else {
-		query.Set("fields", "nextPageToken,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)")
+		query.Set("fields", "nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)")
 	}
 	queryString(query, "corpora", stringArg(args, "corpora", ""))
 	queryString(query, "driveId", stringArg(args, "drive_id", ""))
@@ -127,7 +127,25 @@ func (d *Dispatcher) driveFileLabels(ctx context.Context, args map[string]any) (
 }
 
 func (d *Dispatcher) driveRecent(ctx context.Context, args map[string]any) (any, error) {
-	query := url.Values{"q": {"trashed = false"}, "orderBy": {"viewedByMeTime desc, modifiedTime desc"}, "fields": {"nextPageToken,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)"}}
+	order := stringArg(args, "order", "recency")
+	orderBy := map[string]string{
+		"recency":          "recency desc",
+		"modifiedTime":     "modifiedTime desc",
+		"modifiedByMeTime": "modifiedByMeTime desc",
+	}[order]
+	if orderBy == "" {
+		return nil, fmt.Errorf("order must be recency, modifiedTime or modifiedByMeTime")
+	}
+	query := url.Values{"q": {"trashed = false"}, "orderBy": {orderBy}, "supportsAllDrives": {"true"}, "includeItemsFromAllDrives": {"true"}}
+	if boolArg(args, "full", false) {
+		query.Set("fields", "nextPageToken,incompleteSearch,files(*)")
+	} else {
+		query.Set("fields", "nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)")
+	}
+	if driveID := stringArg(args, "drive_id", ""); driveID != "" {
+		query.Set("corpora", "drive")
+		query.Set("driveId", driveID)
+	}
 	queryInt(query, "pageSize", boundedPageSize(args, "max_results", 10, 1000))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	return d.get(ctx, "/drive/v3/files", query)
