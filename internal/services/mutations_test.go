@@ -81,3 +81,96 @@ func TestDriveReadContentExportsGoogleDrawing(t *testing.T) {
 		t.Fatalf("result = %#v", result)
 	}
 }
+
+func TestDriveCommentReplyValidatesContentAndRequestsFields(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		if r.URL.Query().Get("fields") != "*" {
+			t.Fatalf("fields = %q, want *", r.URL.Query().Get("fields"))
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body["content"] != "reply" {
+			t.Fatalf("body = %#v", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"reply-1","content":"reply"}`))
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	dispatcher := New(api)
+	if _, err := dispatcher.Apply(context.Background(), "google_drive_comment_reply", map[string]any{"file_id": "file-1", "comment_id": "comment-1", "content": "  reply  "}); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("reply request was not sent")
+	}
+	if _, err := dispatcher.Apply(context.Background(), "google_drive_comment_reply", map[string]any{"file_id": "file-1", "comment_id": "comment-1", "content": "  "}); err == nil {
+		t.Fatal("expected empty reply content to fail")
+	}
+}
+
+func TestDriveMetadataUpdateRejectsEmptyPatch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("empty metadata patch reached the server")
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	_, err := New(api).Apply(context.Background(), "google_drive_metadata_update", map[string]any{"file_id": "file-1"})
+	if err == nil || !strings.Contains(err.Error(), "at least one metadata field") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDriveLabelModifyValidatesFieldModifications(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	dispatcher := New(api)
+	cases := []string{
+		`null`,
+		`[{"fieldId":""}]`,
+		`[{"fieldId":"field-1","setTextValues":[]}]`,
+		`[{"fieldId":"field-1","setTextValues":["a"],"unsetValues":true}]`,
+		`[{"fieldId":"field-1","unknown":["a"]}]`,
+	}
+	for _, raw := range cases {
+		t.Run(raw, func(t *testing.T) {
+			_, err := dispatcher.Apply(context.Background(), "google_drive_label_modify", map[string]any{"file_id": "file-1", "label_id": "label-1", "field_modifications_json": raw})
+			if err == nil {
+				t.Fatal("expected field modification validation error")
+			}
+		})
+	}
+}
+
+func TestDrivePageSizesStayWithinGoogleLimits(t *testing.T) {
+	cases := []struct {
+		name     string
+		fallback int
+		maximum  int
+	}{
+		{"files", 10, 1000},
+		{"shared_drives", 100, 100},
+		{"changes", 100, 1000},
+		{"revisions", 100, 1000},
+		{"comments", 100, 100},
+		{"labels", 100, 100},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			args := map[string]any{"max_results": 100000}
+			if got := boundedPageSize(args, "max_results", test.fallback, test.maximum); got != test.maximum {
+				t.Fatalf("bounded page size = %d, want %d", got, test.maximum)
+			}
+			if got := boundedPageSize(map[string]any{"max_results": 0}, "max_results", test.fallback, test.maximum); got != 1 {
+				t.Fatalf("zero page size = %d, want 1", got)
+			}
+		})
+	}
+}

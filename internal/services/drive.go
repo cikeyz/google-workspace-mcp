@@ -13,7 +13,7 @@ import (
 func (d *Dispatcher) driveSearch(ctx context.Context, args map[string]any) (any, error) {
 	query := url.Values{"supportsAllDrives": {"true"}, "includeItemsFromAllDrives": {"true"}, "orderBy": {"modifiedTime desc"}}
 	queryString(query, "q", stringArg(args, "query", ""))
-	queryInt(query, "pageSize", intArg(args, "max_results", 10))
+	queryInt(query, "pageSize", boundedPageSize(args, "max_results", 10, 1000))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	if boolArg(args, "full", false) {
 		query.Set("fields", "nextPageToken,files(*)")
@@ -59,7 +59,7 @@ func (d *Dispatcher) driveSharedDrives(ctx context.Context, args map[string]any)
 	if boolArg(args, "full", false) {
 		query.Set("fields", "nextPageToken,drives(*)")
 	}
-	queryInt(query, "pageSize", intArg(args, "max_results", 100))
+	queryInt(query, "pageSize", boundedPageSize(args, "max_results", 100, 100))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	return d.get(ctx, "/drive/v3/drives", query)
 }
@@ -80,7 +80,7 @@ func (d *Dispatcher) driveChanges(ctx context.Context, args map[string]any) (any
 		fields = "nextPageToken,newStartPageToken,changes(*)"
 	}
 	query := url.Values{"pageToken": {pageToken}, "supportsAllDrives": {"true"}, "includeItemsFromAllDrives": {"true"}, "includeRemoved": {boolString(args, "include_removed", true)}, "fields": {fields}}
-	queryInt(query, "pageSize", intArg(args, "max_results", 100))
+	queryInt(query, "pageSize", boundedPageSize(args, "max_results", 100, 1000))
 	queryString(query, "driveId", stringArg(args, "drive_id", ""))
 	return d.get(ctx, "/drive/v3/changes", query)
 }
@@ -95,7 +95,7 @@ func (d *Dispatcher) driveRevisions(ctx context.Context, args map[string]any) (a
 		fields = "nextPageToken,revisions(*)"
 	}
 	query := url.Values{"fields": {fields}}
-	queryInt(query, "pageSize", intArg(args, "max_results", 100))
+	queryInt(query, "pageSize", boundedPageSize(args, "max_results", 100, 1000))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	return d.get(ctx, "/drive/v3/files/"+id+"/revisions", query)
 }
@@ -110,7 +110,7 @@ func (d *Dispatcher) driveComments(ctx context.Context, args map[string]any) (an
 		fields = "nextPageToken,comments(*)"
 	}
 	query := url.Values{"fields": {fields}, "includeDeleted": {boolString(args, "include_deleted", false)}}
-	queryInt(query, "pageSize", intArg(args, "max_results", 100))
+	queryInt(query, "pageSize", boundedPageSize(args, "max_results", 100, 100))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	return d.get(ctx, "/drive/v3/files/"+id+"/comments", query)
 }
@@ -121,14 +121,14 @@ func (d *Dispatcher) driveFileLabels(ctx context.Context, args map[string]any) (
 		return nil, err
 	}
 	query := url.Values{}
-	queryInt(query, "maxResults", intArg(args, "max_results", 100))
+	queryInt(query, "maxResults", boundedPageSize(args, "max_results", 100, 100))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	return d.get(ctx, "/drive/v3/files/"+id+"/listLabels", query)
 }
 
 func (d *Dispatcher) driveRecent(ctx context.Context, args map[string]any) (any, error) {
 	query := url.Values{"q": {"trashed = false"}, "orderBy": {"viewedByMeTime desc, modifiedTime desc"}, "fields": {"nextPageToken,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)"}}
-	queryInt(query, "pageSize", intArg(args, "max_results", 10))
+	queryInt(query, "pageSize", boundedPageSize(args, "max_results", 10, 1000))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	return d.get(ctx, "/drive/v3/files", query)
 }
@@ -234,4 +234,15 @@ func requiredDriveID(args map[string]any) (string, error) {
 		return "", fmt.Errorf("file_id is required")
 	}
 	return id, nil
+}
+
+func boundedPageSize(args map[string]any, name string, fallback, maximum int) int {
+	value := intArg(args, name, fallback)
+	if value < 1 {
+		return 1
+	}
+	if value > maximum {
+		return maximum
+	}
+	return value
 }

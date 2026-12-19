@@ -363,7 +363,11 @@ func (d *Dispatcher) driveCommentReply(ctx context.Context, args map[string]any)
 	if err != nil {
 		return nil, err
 	}
-	return d.getJSON(ctx, http.MethodPost, "/drive/v3/files/"+fileID+"/comments/"+commentID+"/replies", nil, map[string]any{"content": stringArg(args, "content", "")})
+	content := strings.TrimSpace(stringArg(args, "content", ""))
+	if content == "" {
+		return nil, errors.New("content is required")
+	}
+	return d.getJSON(ctx, http.MethodPost, "/drive/v3/files/"+fileID+"/comments/"+commentID+"/replies", url.Values{"fields": {"*"}}, map[string]any{"content": content})
 }
 
 func (d *Dispatcher) driveCopy(ctx context.Context, args map[string]any) (any, error) {
@@ -421,6 +425,9 @@ func (d *Dispatcher) driveMetadataUpdate(ctx context.Context, args map[string]an
 			}
 		}
 	}
+	if len(body) == 0 {
+		return nil, errors.New("at least one metadata field is required")
+	}
 	return d.getJSON(ctx, http.MethodPatch, "/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "fields": {"*"}}, body)
 }
 
@@ -442,9 +449,47 @@ func (d *Dispatcher) driveLabelModify(ctx context.Context, args map[string]any) 
 	if remove {
 		modification["removeLabel"] = true
 	} else if raw != "" {
-		var fields []any
+		var fields []map[string]any
 		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 			return nil, fmt.Errorf("field_modifications_json: %w", err)
+		}
+		if fields == nil {
+			return nil, errors.New("field_modifications_json must be an array")
+		}
+		for index, field := range fields {
+			fieldID := strings.TrimSpace(stringArg(field, "fieldId", ""))
+			if fieldID == "" {
+				return nil, fmt.Errorf("field_modifications_json[%d].fieldId is required", index)
+			}
+			operationCount := 0
+			for key, value := range field {
+				switch key {
+				case "fieldId":
+					continue
+				case "setTextValues", "setSelectionValues", "setIntegerValues", "setDateValues", "setUserValues", "unsetValues":
+					operationCount++
+					if key == "unsetValues" {
+						if enabled, ok := value.(bool); !ok || !enabled {
+							return nil, fmt.Errorf("field_modifications_json[%d].unsetValues must be true", index)
+						}
+						continue
+					}
+					values, ok := value.([]any)
+					if !ok || len(values) == 0 {
+						return nil, fmt.Errorf("field_modifications_json[%d].%s must be a non-empty array", index, key)
+					}
+					for valueIndex, item := range values {
+						if _, ok := item.(string); !ok {
+							return nil, fmt.Errorf("field_modifications_json[%d].%s[%d] must be a string", index, key, valueIndex)
+						}
+					}
+				default:
+					return nil, fmt.Errorf("field_modifications_json[%d] contains unsupported key %q", index, key)
+				}
+			}
+			if operationCount > 1 {
+				return nil, fmt.Errorf("field_modifications_json[%d] must contain only one value operation", index)
+			}
 		}
 		modification["fieldModifications"] = fields
 	}
