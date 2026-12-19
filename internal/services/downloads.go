@@ -475,6 +475,11 @@ func downloadSize(value any) (int64, bool) {
 		if typed >= 0 && typed <= float64(^uint64(0)>>1) {
 			return int64(typed), true
 		}
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
+		if err == nil && parsed >= 0 {
+			return parsed, true
+		}
 	}
 	return 0, false
 }

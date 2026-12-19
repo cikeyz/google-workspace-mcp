@@ -187,6 +187,11 @@ They should not be treated as implemented or production-verified.
   MCP server cannot read an arbitrary path on a user's laptop.
 - Google Workspace exports through `files.export` have a documented **10 MB
   output limit**, independent of the larger binary upload/download limits.
+- Binary Drive downloads, revision downloads, and Gmail attachment downloads
+  are capped at **512 MiB** by default. Set `GOOGLE_DOWNLOAD_MAX_BYTES` to a
+  smaller or larger positive byte count when the deployment needs a different
+  boundary. The guard checks Drive metadata first and enforces the limit while
+  streaming into the private download directory.
 - Inline text reads decode UTF-8 incrementally, paginate by Unicode
   characters, and report `text_chars_exact` to distinguish complete lengths
   from lower bounds when a download stops early.

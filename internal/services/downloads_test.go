@@ -187,6 +187,15 @@ func TestSupportedDriveExportMimeMatchesNativeType(t *testing.T) {
 	}
 }
 
+func TestDownloadSizeAcceptsJSONStringValues(t *testing.T) {
+	if got, ok := downloadSize("1048576"); !ok || got != 1048576 {
+		t.Fatalf("downloadSize(string) = %d, %v", got, ok)
+	}
+	if _, ok := downloadSize("not-a-size"); ok {
+		t.Fatal("invalid string size unexpectedly accepted")
+	}
+}
+
 func TestDriveDownloadRejectsUnsupportedExportMime(t *testing.T) {
 	calledExport := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
