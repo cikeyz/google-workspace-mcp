@@ -86,6 +86,16 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 
 func revalidationGetter(tool string, args map[string]any) (string, map[string]any, []string) {
 	switch {
+	case (tool == "google_sheets_update" || tool == "google_sheets_append") && stringArg(args, "spreadsheet_id", "") != "":
+		return "google_sheets_read", map[string]any{"spreadsheet_id": args["spreadsheet_id"], "range_": args["range_"]}, []string{"Spreadsheet range values unchanged"}
+	case tool == "google_sheets_insert_dimension" && stringArg(args, "spreadsheet_id", "") != "":
+		return "google_sheets_metadata", map[string]any{"spreadsheet_id": args["spreadsheet_id"]}, []string{"Spreadsheet metadata unchanged"}
+	case tool == "google_slides_update" && stringArg(args, "presentation_id", "") != "":
+		return "google_slides_get", map[string]any{"presentation_id": args["presentation_id"]}, []string{"Presentation unchanged"}
+	case tool == "google_chat_send" && stringArg(args, "space_name", "") != "":
+		return "google_chat_messages", map[string]any{"space_name": args["space_name"], "max_results": 100}, []string{"Chat message history unchanged"}
+	case tool == "google_drive_share" && stringArg(args, "file_id", "") != "":
+		return "google_drive_permissions", map[string]any{"file_id": args["file_id"]}, []string{"Drive permissions unchanged"}
 	case strings.HasPrefix(tool, "google_calendar_") && stringArg(args, "event_id", "") != "":
 		return "google_calendar_get", map[string]any{"calendar_id": stringArg(args, "calendar_id", "primary"), "event_id": args["event_id"]}, []string{"Calendar event etag and update time unchanged"}
 	case strings.HasPrefix(tool, "google_tasks_") && stringArg(args, "task_id", "") != "":

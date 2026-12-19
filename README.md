@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="Python 3.14" src="https://img.shields.io/badge/python-3.14-3776AB.svg?logo=python&logoColor=white">
+  <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-00ADD8.svg?logo=go&logoColor=white">
   <img alt="Version" src="https://img.shields.io/badge/version-v2.6.0-blue.svg?logo=git&logoColor=white">
   <a href="https://deepwiki.com/cikeyz/google-workspace-mcp"><img alt="Ask DeepWiki" src="https://deepwiki.com/badge.svg"></a>
 </p>
@@ -96,17 +96,19 @@ flowchart LR
   State --> Audit[Audit log]
 ```
 
-The Go runtime preserves the Python tool surface and is the lighter deployment
+The Go runtime preserves the existing tool surface and is the native deployment
 path. It supports standalone stdio, a shared Streamable HTTP daemon, and a thin
-stdio shim that forwards to that daemon.
+stdio shim that forwards to that daemon. The original Python files remain in the
+repository as migration provenance and rollback material. They are not required
+to run the Go server.
 
 ## Quick start
 
 ### Requirements
 
-- Python 3.11+ (developed and CI-tested on 3.14; `.python-version` pins 3.14)
+- Go 1.27 or newer
 - A Google Cloud project with the 11 Workspace APIs enabled and a Desktop
-  OAuth client (see `docs/SKILL.md` for the click path)
+  OAuth client
 - An MCP client that can launch stdio
 
 ### Windows PowerShell
@@ -114,36 +116,32 @@ stdio shim that forwards to that daemon.
 ```powershell
 git clone https://github.com/cikeyz/google-workspace-mcp.git
 Set-Location google-workspace-mcp
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+go build -o bin/google-workspace.exe ./cmd/google-workspace
 $env:GOOGLE_WORKSPACE_HOME = "$PWD\state"
-python setup/setup.py --client-secret C:\path\to\client_secret.json
-python setup/setup.py --auth-url
+.\bin\google-workspace.exe client-secret C:\path\to\client_secret.json
+.\bin\google-workspace.exe auth-url
 ```
 
 Open the printed URL, approve all scopes, then exchange the redirect:
 
 ```powershell
-python setup/setup.py --auth-code '<paste-the-redirect-url>'
-python setup/tests/verify_server.py
+.\bin\google-workspace.exe auth-code '<paste-the-redirect-url>'
+.\bin\google-workspace.exe auth-check
 ```
 
-Expect `RESULT: ALL CHECKS PASSED`.
+Expect `AUTHENTICATED`.
 
 ### macOS or Linux
 
 ```bash
 git clone https://github.com/cikeyz/google-workspace-mcp.git
 cd google-workspace-mcp
-python3.14 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+go build -o bin/google-workspace ./cmd/google-workspace
 export GOOGLE_WORKSPACE_HOME="$PWD/state"
-python setup/setup.py --client-secret /path/to/client_secret.json
-python setup/setup.py --auth-url
-python setup/setup.py --auth-code '<paste-the-redirect-url>'
-python setup/tests/verify_server.py
+./bin/google-workspace client-secret /path/to/client_secret.json
+./bin/google-workspace auth-url
+./bin/google-workspace auth-code '<paste-the-redirect-url>'
+./bin/google-workspace auth-check
 ```
 
 ### Go runtime and shared daemon
@@ -156,8 +154,8 @@ go build -o bin/google-workspace.exe ./cmd/google-workspace
 ```
 
 Run the default standalone stdio server with `bin/google-workspace.exe`. For a
-shared local daemon, run `bin/google-workspace.exe daemon`. It listens on
-`127.0.0.1:8765` by default. A client that must keep stdio can run
+shared local daemon, set `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` and run
+`bin/google-workspace.exe daemon`. It listens on `127.0.0.1:8765` by default. A client that must keep stdio can run
 `bin/google-workspace.exe shim`, with `GOOGLE_WORKSPACE_MCP_DAEMON_URL` pointing
 to the daemon's `/mcp` endpoint.
 
@@ -174,8 +172,8 @@ Testing-mode OAuth clients need weekly re-consent unless the app is verified.
 {
   "mcpServers": {
     "Google Workspace": {
-      "command": "C:\\path\\to\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\path\\to\\server.py"],
+      "command": "C:\\path\\to\\bin\\google-workspace.exe",
+      "args": [],
       "env": {
         "GOOGLE_WORKSPACE_HOME": "C:\\path\\to\\state"
       }
@@ -249,11 +247,11 @@ alongside commits in `logs/google-write-audit.jsonl`.
 
 ## Pagination
 
-```python
-page = gmail_search("is:unread", 10)
+```text
+page = google_gmail_search(query="is:unread", max_results=10)
 msgs = page["items"]
 while page["has_more"]:
-    page = gmail_search("is:unread", 10, page_token=page["next_page_token"])
+    page = google_gmail_search(query="is:unread", max_results=10, page_token=page["next_page_token"])
     msgs += page["items"]
 ```
 
@@ -269,7 +267,8 @@ Empty results are `{"items": [], "has_more": false}`, never an error.
 | `GOOGLE_DOWNLOAD_DIR` | `<state>/downloads/google` | Download target |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` | `127.0.0.1:8765` | Streamable HTTP daemon bind address |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_URL` | `http://127.0.0.1:8765/mcp` | stdio shim target |
-| `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` | Empty | Bearer token required for non-loopback daemon binds |
+| `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` | Empty | Bearer token for daemon requests. Required by default for all binds |
+| `GOOGLE_WORKSPACE_MCP_ALLOW_INSECURE_LOOPBACK` | `false` | Explicitly allow an unauthenticated loopback daemon |
 | `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY` | `false` | Refresh hosted `tools/list` schemas before registration |
 | `GOOGLE_REDIRECT_URI` | `http://localhost:1` | OAuth redirect override |
 | `GW_FIXTURE_DOC_ID` | Empty | Test fixture: readable Doc |
@@ -294,15 +293,13 @@ require `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`.
 
 ```powershell
 $env:GOOGLE_WORKSPACE_HOME = "$PWD\state"
-.\.venv\Scripts\python.exe setup\tests\verify_server.py
-.\.venv\Scripts\python.exe setup\tests\test_server.py
+go test ./...
+go vet ./...
+go build -o bin/google-workspace.exe ./cmd/google-workspace
 ```
 
-`verify_server.py` is the quick battery (no writes). `test_server.py` runs
-full stage-commit-verify-cleanup cycles across services and must finish with
-`RESULT: ALL CHECKS PASSED` and zero `GW-TEST-` residue. Set
-`GW_FIXTURE_DOC_ID` and `GW_FIXTURE_FORM_ID` for full coverage; fixture checks
-skip otherwise.
+The Go tests are offline and do not mutate Google Workspace. Live calls require
+an authenticated state home and should be run against an isolated fixture.
 
 ## Upstream and license
 
@@ -321,7 +318,7 @@ Released under the [MIT License](LICENSE).
 5. Open a Pull Request
 
 Reads are free to add. Anything mutating must fit the staged-write protocol
-(stage, preview, single-use commit) and land in both test batteries.
+(stage, preview, single-use commit) and include focused Go regression coverage.
 
 ## Star History
 

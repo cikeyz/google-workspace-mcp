@@ -1,15 +1,19 @@
 # Go workspace MCP architecture
 
-This repository is migrating the Google Workspace MCP from the Python v2.6 server to a native Go implementation while keeping the Python server available for rollback.
+The Google Workspace MCP runtime is implemented in Go. The original Python v2.6
+server remains in the repository as manifest provenance and rollback material,
+but it is not part of the Go runtime or deployment path.
 
 ## Runtime shape
 
 The Go implementation supports one shared per-user daemon. Run `google-workspace daemon` to expose the MCP Streamable HTTP endpoint on the loopback address in `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` (default `127.0.0.1:8765`). T3 and OpenCode can use `google-workspace shim` as a thin newline-JSON stdio bridge, with `GOOGLE_WORKSPACE_MCP_DAEMON_URL` selecting the daemon endpoint. The daemon owns OAuth state, Google API clients, hosted MCP routing, local REST gaps, staged writes, and audit records. The default command remains a standalone stdio server for rollback and clients that do not use a daemon.
 
 For a VPS deployment, bind the daemon to the required interface and set
-`GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`. Non-loopback binds fail closed without this
-Bearer token. The shim sends the 2026-07-28 protocol header and preserves the
-session header when the server uses a stateful transport.
+`GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`. Daemon mode requires this Bearer token by
+default. An unauthenticated loopback daemon requires the explicit
+`GOOGLE_WORKSPACE_MCP_ALLOW_INSECURE_LOOPBACK=true` opt-out. The shim sends the
+2026-07-28 protocol and standard MCP request headers and preserves the session
+header when the server uses a stateful transport.
 
 The public surface preserves all existing `google_*` tool names and four prompts. Overlapping hosted capabilities route through one canonical tool. Hosted-only capabilities use stable `google_<product>_<action>` names. Backend selection and fallback reasons are returned as provenance metadata.
 

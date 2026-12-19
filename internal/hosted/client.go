@@ -2,6 +2,7 @@ package hosted
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -196,6 +197,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set(ProtocolVersionHeader, metadata.ProtocolVersion)
+	setStandardHeaders(req.Header, metadata.ProtocolVersion, method, requestParams)
 	if metadata.SessionID != "" {
 		req.Header.Set(SessionIDHeader, metadata.SessionID)
 	}
@@ -232,6 +234,43 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 	return result, nil
 }
 
+// setStandardHeaders mirrors the JSON-RPC request into the standard MCP HTTP
+// headers introduced by the 2026-07-28 protocol. Servers may use these headers
+// for routing and validation, so they must agree with the request body.
+func setStandardHeaders(header http.Header, protocolVersion, method string, params any) {
+	if strings.Compare(protocolVersion, DefaultProtocolVersion) < 0 {
+		return
+	}
+	header.Set("Mcp-Method", method)
+	var name string
+	if object, ok := params.(map[string]any); ok {
+		switch method {
+		case "tools/call", "prompts/get":
+			name, _ = object["name"].(string)
+		case "resources/read":
+			name, _ = object["uri"].(string)
+		}
+	}
+	if method == "tools/call" || method == "prompts/get" || method == "resources/read" {
+		header.Set("Mcp-Name", encodeHeaderString(name))
+	}
+}
+
+func encodeHeaderString(value string) string {
+	if value == "" {
+		return ""
+	}
+	if strings.HasPrefix(value, "=?base64?") && strings.HasSuffix(value, "?=") {
+		return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(value)) + "?="
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] > 0x7e || (i == 0 || i == len(value)-1) && (value[i] == ' ' || value[i] == '\t') {
+			return "=?base64?" + base64.StdEncoding.EncodeToString([]byte(value)) + "?="
+		}
+	}
+	return value
+}
+
 // ListTools discovers the hosted server's current tool schemas. A failed
 // discovery is returned to the caller so the compatibility layer can retain
 // its checked-in static schemas instead of exposing an incomplete surface.
@@ -265,7 +304,11 @@ func withMetadata(method string, params any, metadata RequestMetadata) any {
 		object["clientInfo"] = metadata.ClientInfo
 		object["capabilities"] = metadata.Capabilities
 	}
-	object["_meta"] = metadata
+	object["_meta"] = map[string]any{
+		"io.modelcontextprotocol/protocolVersion":    metadata.ProtocolVersion,
+		"io.modelcontextprotocol/clientInfo":         metadata.ClientInfo,
+		"io.modelcontextprotocol/clientCapabilities": metadata.Capabilities,
+	}
 	return object
 }
 
@@ -289,11 +332,19 @@ func decodeSSE(body []byte) []byte {
 	if !strings.Contains(text, "data:") {
 		return body
 	}
+	var dataLines []string
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "data:") {
-			return []byte(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			continue
 		}
+		if line == "" && len(dataLines) > 0 {
+			return []byte(strings.Join(dataLines, "\n"))
+		}
+	}
+	if len(dataLines) > 0 {
+		return []byte(strings.Join(dataLines, "\n"))
 	}
 	return body
 }

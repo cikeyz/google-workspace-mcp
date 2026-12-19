@@ -124,6 +124,12 @@ func addStagingTools(server *Server) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false, DestructiveHint: boolPointer(true), OpenWorldHint: boolPointer(true)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CommitEnvelope, error) {
 		result, err := server.Staged.Commit(ctx, input.OperationID)
+		if err != nil {
+			return toolError(err), result, nil
+		}
+		if result.Error != "" {
+			return toolError(errors.New(result.Error)), result, nil
+		}
 		return nil, result, err
 	})
 }

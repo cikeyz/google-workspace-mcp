@@ -22,6 +22,9 @@ func TestResolvePrefersGoogleWorkspaceHome(t *testing.T) {
 	if paths.ClientSecret != filepath.Join(paths.Home, "google_client_secret.json") {
 		t.Fatalf("client secret = %q", paths.ClientSecret)
 	}
+	if paths.PendingAuth != filepath.Join(paths.Home, "google_oauth_pending.json") {
+		t.Fatalf("pending auth = %q", paths.PendingAuth)
+	}
 	if paths.Downloads != filepath.Join(paths.Home, "downloads", "google") {
 		t.Fatalf("downloads = %q", paths.Downloads)
 	}
@@ -50,5 +53,17 @@ func TestResolveDefaultsBesideExecutableWithoutReadingCredentials(t *testing.T) 
 	}
 	if _, err := os.Stat(paths.Token); !os.IsNotExist(err) {
 		t.Fatalf("token was accessed or unexpectedly exists, stat error = %v", err)
+	}
+}
+
+func TestResolveHonorsPathOverrides(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GOOGLE_WORKSPACE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("GOOGLE_TOKEN_PATH", filepath.Join(dir, "token.json"))
+	t.Setenv("GOOGLE_CLIENT_SECRET_PATH", filepath.Join(dir, "client.json"))
+	t.Setenv("GOOGLE_DOWNLOAD_DIR", filepath.Join(dir, "downloads"))
+	paths := Resolve(filepath.Join(dir, "google-workspace.exe"))
+	if paths.Token != filepath.Join(dir, "token.json") || paths.ClientSecret != filepath.Join(dir, "client.json") || paths.Downloads != filepath.Join(dir, "downloads") {
+		t.Fatalf("paths = %#v", paths)
 	}
 }

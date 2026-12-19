@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestCallBuildsStatelessMCPEnvelope(t *testing.T) {
@@ -34,8 +36,12 @@ func TestCallBuildsStatelessMCPEnvelope(t *testing.T) {
 		if _, ok := params["capabilities"].(map[string]any); !ok {
 			t.Errorf("capabilities missing: %#v", params["capabilities"])
 		}
-		if _, ok := params["_meta"].(map[string]any); !ok {
+		meta, ok := params["_meta"].(map[string]any)
+		if !ok {
 			t.Errorf("_meta missing: %#v", params["_meta"])
+		}
+		if meta["io.modelcontextprotocol/protocolVersion"] != DefaultProtocolVersion {
+			t.Errorf("_meta protocol version = %#v", meta["io.modelcontextprotocol/protocolVersion"])
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`))
@@ -84,5 +90,24 @@ func TestListToolsDecodesSchemas(t *testing.T) {
 	}
 	if len(tools) != 1 || tools[0].Name != "search" || tools[0].InputSchema["type"] != "object" {
 		t.Fatalf("tools = %#v", tools)
+	}
+}
+
+func TestCallNegotiatesWithGoSDKStreamableHandler(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "hosted-fixture", Version: "1"}, nil)
+	server.AddTool(&mcp.Tool{Name: "echo", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+	})
+	httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return server
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+	defer httpServer.Close()
+	client := NewClient(httpServer.URL)
+	result, err := client.Call(context.Background(), "tools/call", map[string]any{"name": "echo", "arguments": map[string]any{}}, RequestMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Error != nil {
+		t.Fatalf("result error = %#v", result.Error)
 	}
 }

@@ -42,11 +42,18 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 		return toolError(fmt.Errorf("%s: %w", capability.ProposedName, err)), nil
 	}
 	if capability.Mutability == "write" {
+		if dispatcher == nil || dispatcher.Hosted == nil {
+			return toolError(services.ErrUnavailable), nil
+		}
+		apply := func(applyCtx context.Context) (any, error) {
+			return dispatcher.CallHostedCapability(applyCtx, capability, arguments)
+		}
 		envelope, err := server.Staged.Stage(staging.Operation{
 			Tool:    capability.ProposedName,
 			Args:    arguments,
 			Preview: map[string]any{"tool": capability.ProposedName, "arguments": arguments},
-			Checks:  []string{"hosted capability is staged before commit"},
+			Checks:  []string{"hosted capability is staged before commit", "hosted commit response must be unambiguous"},
+			Apply:   apply,
 		})
 		if err != nil {
 			return toolError(err), nil

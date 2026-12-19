@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -179,12 +180,15 @@ func (r *HostedRouter) Call(ctx context.Context, descriptor registry.LegacyTool,
 		}
 		var result any
 		if len(response.Result) == 0 {
-			return map[string]any{}, true, nil
+			return map[string]any{"provenance": response.Provenance}, true, nil
 		}
 		if err := json.Unmarshal(response.Result, &result); err != nil {
 			return nil, true, err
 		}
-		return result, true, nil
+		if failed, message := hostedCallFailed(result); failed {
+			return nil, true, fmt.Errorf("hosted MCP tool %s failed: %s", equivalent.Tool, message)
+		}
+		return attachHostedProvenance(result, response.Provenance), true, nil
 	}
 	return nil, false, nil
 }
@@ -210,8 +214,47 @@ func (r *HostedRouter) CallCapability(ctx context.Context, capability registry.U
 		if err := json.Unmarshal(response.Result, &result); err != nil {
 			return nil, true, err
 		}
+		if failed, message := hostedCallFailed(result); failed {
+			return nil, true, fmt.Errorf("hosted MCP tool %s failed: %s", capability.UpstreamTool, message)
+		}
 	}
-	return result, true, nil
+	return attachHostedProvenance(result, response.Provenance), true, nil
+}
+
+func attachHostedProvenance(result any, provenance hosted.Provenance) any {
+	object, ok := result.(map[string]any)
+	if !ok {
+		return result
+	}
+	if _, exists := object["provenance"]; !exists {
+		object["provenance"] = provenance
+	}
+	return object
+}
+
+func hostedCallFailed(result any) (bool, string) {
+	object, ok := result.(map[string]any)
+	if !ok {
+		return false, ""
+	}
+	failed, _ := object["isError"].(bool)
+	if !failed {
+		return false, ""
+	}
+	if content, ok := object["content"].([]any); ok {
+		messages := make([]string, 0, len(content))
+		for _, item := range content {
+			if entry, ok := item.(map[string]any); ok {
+				if text, ok := entry["text"].(string); ok && text != "" {
+					messages = append(messages, text)
+				}
+			}
+		}
+		if len(messages) > 0 {
+			return true, strings.Join(messages, "; ")
+		}
+	}
+	return true, "upstream returned an error result"
 }
 
 func (r *HostedRouter) clientFor(equivalent registry.HostedEquivalent) (*hosted.Client, bool) {

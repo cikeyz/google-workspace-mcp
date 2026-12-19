@@ -22,8 +22,9 @@ var ErrWriteRequiresStage = errors.New("write tool must be staged before dispatc
 // Mutating tools are intentionally absent until their staged commit handler is
 // wired. An absent handler returns an explicit error and never performs a call.
 type Dispatcher struct {
-	API    *googleapi.Client
-	Hosted *HostedRouter
+	API               *googleapi.Client
+	Hosted            *HostedRouter
+	RequireUploadRoot bool
 }
 
 func New(api *googleapi.Client) *Dispatcher { return &Dispatcher{API: api} }
@@ -32,6 +33,43 @@ func New(api *googleapi.Client) *Dispatcher { return &Dispatcher{API: api} }
 // dispatcher as the explicit fallback path.
 func NewWithHosted(api *googleapi.Client, hosted *HostedRouter) *Dispatcher {
 	return &Dispatcher{API: api, Hosted: hosted}
+}
+
+// ValidateMutationArguments performs checks that must fail at stage time so a
+// rejected operation never occupies the staged-write queue.
+func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any) error {
+	switch name {
+	case "google_drive_permission_remove":
+		if !boolArg(args, "removal_acknowledged", false) {
+			return errors.New("removal_acknowledged must be true")
+		}
+	case "google_drive_replace_content":
+		if !boolArg(args, "replace_acknowledged", false) {
+			return errors.New("replace_acknowledged must be true")
+		}
+	case "google_drive_revision_pin":
+		if !boolArg(args, "keep_forever_acknowledged", false) {
+			return errors.New("keep_forever_acknowledged must be true")
+		}
+	case "google_drive_share":
+		if strings.TrimSpace(stringArg(args, "email", "")) == "" && !boolArg(args, "anyone_with_link_acknowledged", false) {
+			return errors.New("anyone_with_link_acknowledged must be true for a public link")
+		}
+	case "google_docs_update":
+		if !boolArg(args, "destructive_acknowledged", false) {
+			return errors.New("destructive_acknowledged must be true")
+		}
+	case "google_slides_update":
+		if !boolArg(args, "destructive_acknowledged", false) && !boolArg(args, "deck_wide_acknowledged", false) {
+			return errors.New("destructive_acknowledged or deck_wide_acknowledged must be true")
+		}
+	case "google_drive_upload":
+		path := stringArg(args, "local_path", "")
+		if path == "" {
+			return errors.New("local_path is required")
+		}
+	}
+	return nil
 }
 
 func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any) (any, error) {
@@ -77,11 +115,13 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 				}
 			}
 			if lastErr != nil {
-				return d.callLocalAfterHostedFailure(ctx, name, args, descriptor, lastErr)
+				result, err := d.callLocalAfterHostedFailure(ctx, name, args, descriptor, lastErr)
+				return normalizeLegacyResult(name, args, result), err
 			}
 		}
 	}
-	return d.callLocal(ctx, name, args)
+	result, err := d.callLocal(ctx, name, args)
+	return normalizeLegacyResult(name, args, result), err
 }
 
 func isMutationTool(name string) bool {
@@ -98,9 +138,24 @@ func isMutationTool(name string) bool {
 func (d *Dispatcher) callLocalAfterHostedFailure(ctx context.Context, name string, args map[string]any, descriptor registry.LegacyTool, hostedErr error) (any, error) {
 	decision := fallback.Decide(fallback.Request{Operation: name, ReadOnly: descriptor.Annotations.ReadOnly, Attempts: d.Hosted.Policy().MaxRetries, Error: hostedErr}, fallback.Policy{MaxRetries: d.Hosted.Policy().MaxRetries, AllowQuotaRESTFallback: d.Hosted.Policy().AllowQuotaRESTFallback})
 	if decision.UseFallback {
-		return d.callLocal(ctx, name, args)
+		result, err := d.callLocal(ctx, name, args)
+		return attachLocalProvenance(result, decision.Reason), err
 	}
 	return nil, fmt.Errorf("hosted MCP %s: %w", name, hostedErr)
+}
+
+func attachLocalProvenance(result any, reason string) any {
+	object, ok := result.(map[string]any)
+	if !ok {
+		return result
+	}
+	object["provenance"] = map[string]any{
+		"backend":         "google_rest",
+		"upstream_tool":   "",
+		"endpoint_mode":   "local_rest",
+		"fallback_reason": reason,
+	}
+	return object
 }
 
 func (d *Dispatcher) callLocal(ctx context.Context, name string, args map[string]any) (any, error) {
@@ -330,4 +385,76 @@ func resourcePathArg(args map[string]any, name string) (string, error) {
 		parts[index] = url.PathEscape(part)
 	}
 	return strings.Join(parts, "/"), nil
+}
+
+func normalizeLegacyResult(name string, args map[string]any, result any) any {
+	if result == nil {
+		return nil
+	}
+	if name == "google_docs_read" {
+		return result
+	}
+	object, ok := result.(map[string]any)
+	if !ok || (object["items"] != nil && (object["has_more"] != nil || object["next_page_token"] != nil)) {
+		return result
+	}
+	keys := map[string]string{
+		"google_drive_search":              "files",
+		"google_drive_recent":              "files",
+		"google_drive_shared_drives":       "drives",
+		"google_drive_changes":             "changes",
+		"google_drive_revisions":           "revisions",
+		"google_drive_permissions":         "permissions",
+		"google_drive_file_labels":         "labels",
+		"google_forms_list":                "files",
+		"google_forms_responses":           "responses",
+		"google_gmail_search":              "messages",
+		"google_gmail_search_threads":      "threads",
+		"google_gmail_labels_list":         "labels",
+		"google_calendar_list":             "items",
+		"google_calendar_search_events":    "items",
+		"google_calendar_list_calendars":   "items",
+		"google_people_contacts":           "connections",
+		"google_people_search":             "people",
+		"google_people_search_contacts":    "people",
+		"google_tasks_lists":               "items",
+		"google_tasks_list":                "items",
+		"google_chat_spaces":               "spaces",
+		"google_chat_messages":             "messages",
+		"google_chat_members":              "memberships",
+		"google_chat_search_conversations": "spaces",
+	}
+	key, ok := keys[name]
+	if !ok {
+		return result
+	}
+	items, ok := object[key].([]any)
+	if !ok {
+		return result
+	}
+	token := stringValue(object["nextPageToken"])
+	if token == "" {
+		token = stringValue(object["next_page_token"])
+	}
+	out := map[string]any{
+		"items":           items,
+		"next_page_token": token,
+		"has_more":        token != "",
+		"result_count":    len(items),
+	}
+	if incomplete, ok := object["incompleteSearch"].(bool); ok {
+		out["incomplete_search"] = incomplete
+	}
+	if total, ok := object["resultSizeEstimate"]; ok {
+		out["result_size_estimate"] = total
+	}
+	if provenance, ok := object["provenance"]; ok {
+		out["provenance"] = provenance
+	}
+	if name == "google_drive_file_labels" {
+		if value, ok := args["file_id"]; ok {
+			out["file_id"] = value
+		}
+	}
+	return out
 }

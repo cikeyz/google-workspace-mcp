@@ -38,7 +38,7 @@ func addManifestTools(server *Server, dispatcher *services.Dispatcher) error {
 		inputSchema := registry.InputSchema(descriptor)
 		if dispatcher != nil && dispatcher.Hosted != nil {
 			if discovered, ok := dispatcher.Hosted.Schema(name); ok {
-				inputSchema = discovered
+				inputSchema = mergeDiscoveredSchema(inputSchema, discovered)
 			}
 		}
 		server.MCP.AddTool(&mcp.Tool{
@@ -50,6 +50,32 @@ func addManifestTools(server *Server, dispatcher *services.Dispatcher) error {
 		}, manifestHandler(descriptor, server, dispatcher))
 	}
 	return nil
+}
+
+// mergeDiscoveredSchema keeps the checked-in legacy contract authoritative.
+// Hosted discovery may add optional upstream fields, but it cannot remove or
+// redefine fields that the local REST fallback already understands.
+func mergeDiscoveredSchema(static, discovered map[string]any) map[string]any {
+	merged := make(map[string]any, len(static)+1)
+	for key, value := range static {
+		merged[key] = value
+	}
+	staticProperties, _ := merged["properties"].(map[string]any)
+	if staticProperties == nil {
+		staticProperties = map[string]any{}
+		merged["properties"] = staticProperties
+	}
+	if discoveredProperties, ok := discovered["properties"].(map[string]any); ok {
+		for key, value := range discoveredProperties {
+			if _, exists := staticProperties[key]; !exists {
+				staticProperties[key] = value
+			}
+		}
+	}
+	if merged["description"] == nil && discovered["description"] != nil {
+		merged["description"] = discovered["description"]
+	}
+	return merged
 }
 
 func manifestHandler(descriptor registry.LegacyTool, server *Server, dispatcher *services.Dispatcher) mcp.ToolHandler {
@@ -83,6 +109,9 @@ func manifestHandler(descriptor registry.LegacyTool, server *Server, dispatcher 
 			return toolError(services.ErrUnavailable), nil
 		}
 		if descriptor.Mutability == "write" {
+			if err := dispatcher.ValidateMutationArguments(name, arguments); err != nil {
+				return toolError(err), nil
+			}
 			previewArguments := make(map[string]any, len(arguments))
 			for key, value := range arguments {
 				previewArguments[key] = value

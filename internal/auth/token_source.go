@@ -141,15 +141,9 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err == nil {
-		temporary := s.path + ".tmp"
-		if err := os.WriteFile(temporary, append(data, '\n'), 0o600); err == nil {
-			if err := os.Rename(temporary, s.path); err != nil {
-				// Windows cannot replace an existing file with os.Rename. Keep
-				// the persistence guarantee as a best-effort private rewrite.
-				_ = os.WriteFile(s.path, append(data, '\n'), 0o600)
-				_ = os.Remove(temporary)
-			}
-		}
+		// Refreshes use the same locked, same-directory atomic publication as
+		// the explicit OAuth setup commands.
+		_ = writePrivateFile(s.path, append(data, '\n'))
 	}
 	return token, nil
 }

@@ -7,7 +7,7 @@ import (
 )
 
 type Paths struct {
-	Home, Token, ClientSecret, Downloads, AuditLog string
+	Home, Token, ClientSecret, PendingAuth, Downloads, AuditLog string
 }
 
 // Home resolves the state root without opening or reading credential files.
@@ -31,11 +31,24 @@ func Home(executable string) string {
 
 func Resolve(executable string) Paths {
 	home := Home(executable)
+	token := filepath.Join(home, "google_token.json")
+	clientSecret := filepath.Join(home, "google_client_secret.json")
+	downloads := filepath.Join(home, "downloads", "google")
+	if value := strings.TrimSpace(os.Getenv("GOOGLE_TOKEN_PATH")); value != "" {
+		token = value
+	}
+	if value := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET_PATH")); value != "" {
+		clientSecret = value
+	}
+	if value := strings.TrimSpace(os.Getenv("GOOGLE_DOWNLOAD_DIR")); value != "" {
+		downloads = value
+	}
 	return Paths{
 		Home:         home,
-		Token:        filepath.Join(home, "google_token.json"),
-		ClientSecret: filepath.Join(home, "google_client_secret.json"),
-		Downloads:    filepath.Join(home, "downloads", "google"),
+		Token:        token,
+		ClientSecret: clientSecret,
+		PendingAuth:  filepath.Join(home, "google_oauth_pending.json"),
+		Downloads:    downloads,
 		AuditLog:     filepath.Join(home, "logs", "google-write-audit.jsonl"),
 	}
 }

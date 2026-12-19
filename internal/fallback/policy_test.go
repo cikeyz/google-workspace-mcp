@@ -19,6 +19,7 @@ func TestClassifyHTTPAndRPC(t *testing.T) {
 		{"policy", &HTTPStatusError{StatusCode: 403, Body: "rate policy"}, QuotaRatePolicy},
 		{"auth", &HTTPStatusError{StatusCode: 401, Body: "unauthorized"}, Authentication},
 		{"argument", &HTTPStatusError{StatusCode: 400, Body: "invalid"}, Argument},
+		{"protocol http", &HTTPStatusError{StatusCode: 400, Body: "missing or invalid _meta field io.modelcontextprotocol/protocolVersion"}, Protocol},
 		{"availability", &HTTPStatusError{StatusCode: 503, Body: "unavailable"}, TransportAvailability},
 		{"unsupported rpc", &RPCError{Code: -32601, Message: "method not found"}, UnsupportedCapability},
 		{"argument rpc", &RPCError{Code: -32602, Message: "invalid params"}, Argument},
@@ -81,5 +82,9 @@ func TestRoutingPolicy(t *testing.T) {
 	unsupported := &RPCError{Code: -32601, Message: "method not found"}
 	if ShouldFallback(unsupported, false, 2, 2, true) {
 		t.Fatal("unsupported write fallback was allowed")
+	}
+	protocol := &HTTPStatusError{StatusCode: 400, Body: "missing or invalid _meta field io.modelcontextprotocol/protocolVersion"}
+	if !ShouldFallback(protocol, true, 1, 2, false) {
+		t.Fatal("protocol mismatch did not fall back for a read")
 	}
 }

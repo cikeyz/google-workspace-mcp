@@ -140,6 +140,19 @@ func (c *Client) DoBytesAt(ctx context.Context, method, endpoint string, query u
 // backoff. The method is intentionally generic so Drive create, update, and
 // replacement handlers share the same integrity path.
 func (c *Client) ResumableUpload(ctx context.Context, method, endpoint string, query url.Values, metadata any, contentType string, data []byte) (map[string]any, error) {
+	return c.ResumableUploadReader(ctx, method, endpoint, query, metadata, contentType, bytes.NewReader(data), int64(len(data)))
+}
+
+// ResumableUploadReader is the streaming variant of ResumableUpload. It keeps
+// only one upload chunk in memory, which prevents large Drive uploads from
+// multiplying the MCP daemon's resident set.
+func (c *Client) ResumableUploadReader(ctx context.Context, method, endpoint string, query url.Values, metadata any, contentType string, reader io.Reader, size int64) (map[string]any, error) {
+	if reader == nil {
+		return nil, errors.New("upload reader is required")
+	}
+	if size < 0 {
+		return nil, errors.New("upload size must be non-negative")
+	}
 	startQuery := cloneValues(query)
 	startQuery.Set("uploadType", "resumable")
 	encoded, err := json.Marshal(metadata)
@@ -157,7 +170,7 @@ func (c *Client) ResumableUpload(ctx context.Context, method, endpoint string, q
 	startReq.Header.Set("Accept", "application/json")
 	startReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
 	startReq.Header.Set("X-Upload-Content-Type", contentType)
-	startReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(int64(len(data)), 10))
+	startReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(size, 10))
 	if c.UserAgent != "" {
 		startReq.Header.Set("User-Agent", c.UserAgent)
 	}
@@ -179,27 +192,30 @@ func (c *Client) ResumableUpload(ctx context.Context, method, endpoint string, q
 		return nil, errors.New("Drive did not return a resumable upload session URL")
 	}
 
-	if len(data) == 0 {
-		return c.uploadChunk(ctx, location, contentType, data, "bytes */0")
+	if size == 0 {
+		return c.uploadChunk(ctx, location, contentType, nil, "bytes */0")
 	}
 	const chunkSize = 8 << 20
-	for offset := 0; offset < len(data); {
-		end := offset + chunkSize
-		if end > len(data) {
-			end = len(data)
+	for offset := int64(0); offset < size; {
+		chunkLength := int64(chunkSize)
+		if remaining := size - offset; remaining < chunkLength {
+			chunkLength = remaining
 		}
-		chunk := data[offset:end]
-		result, nextOffset, done, err := c.uploadResumableChunk(ctx, location, contentType, chunk, offset, len(data))
+		chunk := make([]byte, chunkLength)
+		if _, err := io.ReadFull(reader, chunk); err != nil {
+			return nil, fmt.Errorf("read upload chunk at offset %d: %w", offset, err)
+		}
+		result, nextOffset, done, err := c.uploadResumableChunk(ctx, location, contentType, chunk, int(offset), int(size))
 		if err != nil {
 			return nil, err
 		}
 		if done {
 			return result, nil
 		}
-		if nextOffset <= offset || nextOffset > len(data) {
+		if int64(nextOffset) <= offset || int64(nextOffset) > size {
 			return nil, fmt.Errorf("invalid resumable upload range %d", nextOffset)
 		}
-		offset = nextOffset
+		offset = int64(nextOffset)
 	}
 	return nil, errors.New("resumable upload ended without a completion response")
 }

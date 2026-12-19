@@ -35,7 +35,7 @@ func TestDriveSearchUsesUserArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.(map[string]any)["files"] == nil {
+	if result.(map[string]any)["items"] == nil {
 		t.Fatalf("result = %#v", result)
 	}
 }
@@ -79,6 +79,9 @@ func TestHostedReadIsPrimary(t *testing.T) {
 	}
 	if result.(map[string]any)["structuredContent"].(map[string]any)["backend"] != "hosted" {
 		t.Fatalf("result = %#v", result)
+	}
+	if _, ok := result.(map[string]any)["provenance"]; !ok {
+		t.Fatalf("hosted result has no provenance: %#v", result)
 	}
 }
 
@@ -156,8 +159,43 @@ func TestHostedTransportFailureFallsBackToREST(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := result.(map[string]any)["files"].([]any)
+	files := result.(map[string]any)["items"].([]any)
 	if files[0].(map[string]any)["id"] != "local" {
+		t.Fatalf("result = %#v", result)
+	}
+	provenance, ok := result.(map[string]any)["provenance"].(map[string]any)
+	if !ok || provenance["backend"] != "google_rest" {
+		t.Fatalf("fallback provenance = %#v", result.(map[string]any)["provenance"])
+	}
+}
+
+func TestHostedProtocolMismatchFallsBackToREST(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/mcp/") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"missing or invalid _meta field io.modelcontextprotocol/protocolVersion"}`))
+			return
+		}
+		if r.URL.Path != "/drive/v3/files" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"files":[{"id":"protocol-fallback"}]}`))
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	manifest, err := registry.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := NewHostedRouter(client, manifest)
+	api := googleapi.New(client)
+	api.BaseURL = server.URL
+	result, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_search", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := result.(map[string]any)["items"].([]any)
+	if files[0].(map[string]any)["id"] != "protocol-fallback" {
 		t.Fatalf("result = %#v", result)
 	}
 }

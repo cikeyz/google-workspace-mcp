@@ -8,10 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -293,23 +297,23 @@ func (d *Dispatcher) driveReplaceContent(ctx context.Context, args map[string]an
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(stringArg(args, "local_path", ""))
+	source, err := d.openUploadFile(stringArg(args, "local_path", ""))
 	if err != nil {
-		return nil, fmt.Errorf("read local_path: %w", err)
+		return nil, fmt.Errorf("open local_path: %w", err)
 	}
-	digest := sha256.Sum256(data)
-	result, err := d.API.ResumableUpload(ctx, http.MethodPatch, "https://www.googleapis.com/upload/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "keepRevisionForever": {boolString(args, "keep_revision_forever", false)}}, map[string]any{}, "application/octet-stream", data)
+	defer source.file.Close()
+	result, err := d.API.ResumableUploadReader(ctx, http.MethodPatch, "https://www.googleapis.com/upload/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "keepRevisionForever": {boolString(args, "keep_revision_forever", false)}}, map[string]any{}, "application/octet-stream", source.file, source.size)
 	if err != nil {
 		return nil, err
 	}
 	if result == nil {
 		result = map[string]any{}
 	}
-	if err := verifyDriveChecksum(result, digest[:]); err != nil {
+	if err := verifyDriveChecksum(result, source.digest[:]); err != nil {
 		return nil, err
 	}
-	result["sha256"] = hex.EncodeToString(digest[:])
-	result["size"] = len(data)
+	result["sha256"] = hex.EncodeToString(source.digest[:])
+	result["size"] = source.size
 	return result, nil
 }
 
@@ -346,8 +350,14 @@ func (d *Dispatcher) driveRevisionPin(ctx context.Context, args map[string]any) 
 
 func (d *Dispatcher) driveShare(ctx context.Context, args map[string]any) (any, error) {
 	role := stringArg(args, "role", "reader")
+	if role != "reader" && role != "writer" && role != "commenter" {
+		return nil, errors.New("role must be reader, writer, or commenter")
+	}
 	body := map[string]any{"role": role}
 	if email := strings.TrimSpace(stringArg(args, "email", "")); email != "" {
+		if _, err := mail.ParseAddress(email); err != nil || strings.ContainsAny(email, "\r\n") {
+			return nil, errors.New("email must be a valid address")
+		}
 		body["type"], body["emailAddress"] = "user", email
 	} else {
 		if !boolArg(args, "anyone_with_link_acknowledged", false) {
@@ -358,6 +368,15 @@ func (d *Dispatcher) driveShare(ctx context.Context, args map[string]any) (any, 
 	id, err := escapedID(args, "file_id")
 	if err != nil {
 		return nil, err
+	}
+	capabilities, err := d.get(ctx, "/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "fields": {"capabilities(canShare)"}})
+	if err != nil {
+		return nil, err
+	}
+	if value, ok := capabilities["capabilities"].(map[string]any); ok {
+		if canShare, present := value["canShare"].(bool); present && !canShare {
+			return nil, errors.New("Drive reports that the current user cannot share this file")
+		}
 	}
 	return d.getJSON(ctx, http.MethodPost, "/drive/v3/files/"+id+"/permissions", url.Values{"supportsAllDrives": {"true"}, "sendNotificationEmail": {"true"}, "fields": {"*"}}, body)
 }
@@ -392,11 +411,35 @@ func (d *Dispatcher) driveUpdate(ctx context.Context, args map[string]any) (any,
 
 func (d *Dispatcher) driveUpload(ctx context.Context, args map[string]any) (any, error) {
 	path := stringArg(args, "local_path", "")
-	data, err := os.ReadFile(path)
+	source, err := d.openUploadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read local_path: %w", err)
+		return nil, fmt.Errorf("open local_path: %w", err)
 	}
-	return d.driveMultipart(ctx, "", args, data, "application/octet-stream")
+	defer source.file.Close()
+	metadata := map[string]any{"name": stringArg(args, "name", filepath.Base(path)), "mimeType": "application/octet-stream"}
+	if metadata["name"] == "" {
+		metadata["name"] = "untitled"
+	}
+	if allocatedID := stringArg(args, "__allocated_file_id", ""); allocatedID != "" {
+		metadata["id"] = allocatedID
+	}
+	if parent := stringArg(args, "parent_folder_id", ""); parent != "" {
+		metadata["parents"] = []string{parent}
+	}
+	addDriveTimes(metadata, args)
+	result, err := d.API.ResumableUploadReader(ctx, http.MethodPost, "https://www.googleapis.com/upload/drive/v3/files", url.Values{"supportsAllDrives": {"true"}, "fields": {"*"}}, metadata, "application/octet-stream", source.file, source.size)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		result = map[string]any{}
+	}
+	if err := verifyDriveChecksum(result, source.digest[:]); err != nil {
+		return nil, err
+	}
+	result["sha256"] = hex.EncodeToString(source.digest[:])
+	result["size"] = source.size
+	return result, nil
 }
 
 func (d *Dispatcher) driveMultipart(ctx context.Context, fileID string, args map[string]any, data []byte, mimeType string) (any, error) {
@@ -492,19 +535,53 @@ func (d *Dispatcher) gmailSend(ctx context.Context, args map[string]any) (any, e
 	if to == "" {
 		return nil, errors.New("to is required")
 	}
-	lines := []string{"To: " + to, "Subject: " + stringArg(args, "subject", "")}
+	subject := strings.TrimSpace(stringArg(args, "subject", ""))
+	bodyText := stringArg(args, "body", "")
+	if subject == "" {
+		return nil, errors.New("subject must be non-empty")
+	}
+	if strings.TrimSpace(bodyText) == "" {
+		return nil, errors.New("body must be non-empty")
+	}
+	toHeader, err := parseEmailHeader(to, "to")
+	if err != nil {
+		return nil, err
+	}
+	lines := []string{"To: " + toHeader, "Subject: " + mime.QEncoding.Encode("UTF-8", subject)}
 	for _, header := range []string{"cc", "bcc"} {
 		if value := strings.TrimSpace(stringArg(args, header, "")); value != "" {
-			lines = append(lines, titleHeader(header)+": "+value)
+			parsed, parseErr := parseEmailHeader(value, header)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			lines = append(lines, titleHeader(header)+": "+parsed)
 		}
 	}
-	raw := strings.Join(lines, "\r\n") + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + stringArg(args, "body", "")
+	raw := strings.Join(lines, "\r\n") + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + bodyText
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(raw))
 	return d.getJSON(ctx, http.MethodPost, "/gmail/v1/users/me/messages/send", nil, map[string]any{"raw": encoded})
 }
 
+func parseEmailHeader(value, field string) (string, error) {
+	if strings.ContainsAny(value, "\r\n") {
+		return "", fmt.Errorf("%s contains a forbidden line break", field)
+	}
+	addresses, err := mail.ParseAddressList(value)
+	if err != nil || len(addresses) == 0 {
+		return "", fmt.Errorf("%s must contain valid email addresses", field)
+	}
+	parts := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		parts = append(parts, address.String())
+	}
+	return strings.Join(parts, ", "), nil
+}
+
 func (d *Dispatcher) calendarCreate(ctx context.Context, args map[string]any) (any, error) {
 	body := calendarEventBody(args)
+	if stringArg(args, "summary", "") == "" || stringArg(args, "start", "") == "" || stringArg(args, "end", "") == "" {
+		return nil, errors.New("summary, start, and end are required")
+	}
 	calendarID := url.PathEscape(stringArg(args, "calendar_id", "primary"))
 	return d.getJSON(ctx, http.MethodPost, "/calendar/v3/calendars/"+calendarID+"/events", url.Values{"sendUpdates": {"all"}}, body)
 }
@@ -522,15 +599,16 @@ func (d *Dispatcher) calendarDelete(ctx context.Context, args map[string]any) (a
 }
 
 func (d *Dispatcher) calendarPatch(ctx context.Context, args map[string]any) (any, error) {
-	if !boolArg(args, "destructive_acknowledged", false) {
-		return nil, errors.New("destructive_acknowledged must be true")
-	}
 	eventID, err := escapedID(args, "event_id")
 	if err != nil {
 		return nil, err
 	}
 	calendarID := url.PathEscape(stringArg(args, "calendar_id", "primary"))
-	return d.getJSON(ctx, http.MethodPatch, "/calendar/v3/calendars/"+calendarID+"/events/"+eventID, url.Values{"sendUpdates": {"all"}}, calendarEventBody(args))
+	body := calendarEventBody(args)
+	if len(body) == 0 {
+		return nil, errors.New("at least one event field is required")
+	}
+	return d.getJSON(ctx, http.MethodPatch, "/calendar/v3/calendars/"+calendarID+"/events/"+eventID, url.Values{"sendUpdates": {"all"}}, body)
 }
 
 func (d *Dispatcher) calendarRespond(ctx context.Context, args map[string]any) (any, error) {
@@ -545,11 +623,20 @@ func (d *Dispatcher) calendarRespond(ctx context.Context, args map[string]any) (
 	}
 	attendees, _ := event["attendees"].([]any)
 	response := stringArg(args, "response", "accepted")
+	allowedResponses := map[string]bool{"accepted": true, "declined": true, "tentative": true, "needsAction": true}
+	if !allowedResponses[response] {
+		return nil, errors.New("response must be accepted, declined, tentative, or needsAction")
+	}
+	foundSelf := false
 	for _, item := range attendees {
 		attendee, ok := item.(map[string]any)
 		if ok && boolArg(attendee, "self", false) {
+			foundSelf = true
 			attendee["responseStatus"] = response
 		}
+	}
+	if !foundSelf {
+		return nil, errors.New("current user is not an attendee on this event")
 	}
 	return d.getJSON(ctx, http.MethodPatch, "/calendar/v3/calendars/"+calendarID+"/events/"+eventID, url.Values{"sendUpdates": {"all"}}, map[string]any{"attendees": attendees})
 }
@@ -605,8 +692,15 @@ func (d *Dispatcher) tasksUpdate(ctx context.Context, args map[string]any) (any,
 	if err != nil {
 		return nil, err
 	}
-	body := map[string]any{}
+	status := stringArg(args, "status", "completed")
+	if status != "completed" && status != "needsAction" {
+		return nil, errors.New("status must be completed or needsAction")
+	}
+	body := map[string]any{"status": status}
 	for _, key := range []string{"status", "title", "notes", "due"} {
+		if key == "status" {
+			continue
+		}
 		if value := stringArg(args, key, ""); value != "" {
 			body[key] = value
 		}
@@ -623,7 +717,21 @@ func (d *Dispatcher) chatMarkRead(ctx context.Context, args map[string]any, read
 	name := "users/me/spaces/" + spaceID + "/spaceReadState"
 	mark := time.Now().UTC().Format(time.RFC3339Nano)
 	if !read {
-		mark = time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano)
+		latest, err := d.getAt(ctx, "https://chat.googleapis.com", "/v1/"+space+"/messages", url.Values{"pageSize": {"1"}, "orderBy": {"createTime DESC"}})
+		if err != nil {
+			return nil, err
+		}
+		messages, _ := latest["messages"].([]any)
+		if len(messages) == 0 {
+			return nil, errors.New("space has no messages to mark unread")
+		}
+		message, _ := messages[0].(map[string]any)
+		created, _ := message["createTime"].(string)
+		when, parseErr := time.Parse(time.RFC3339Nano, created)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse latest Chat message time: %w", parseErr)
+		}
+		mark = when.Add(-time.Second).UTC().Format(time.RFC3339Nano)
 	}
 	return d.getJSONService(ctx, http.MethodPatch, "https://chat.googleapis.com/v1/"+name, url.Values{"updateMask": {"lastReadTime"}}, map[string]any{"name": name, "lastReadTime": mark})
 }
@@ -635,8 +743,21 @@ func (d *Dispatcher) chatSend(ctx context.Context, args map[string]any) (any, er
 	}
 	body := map[string]any{"text": stringArg(args, "text", "")}
 	query := url.Values{}
-	queryString(query, "threadKey", stringArg(args, "thread_key", ""))
-	queryString(query, "messageReplyOption", stringArg(args, "thread_name", ""))
+	threadKey := stringArg(args, "thread_key", "")
+	threadName := stringArg(args, "thread_name", "")
+	if threadKey != "" && threadName != "" {
+		return nil, errors.New("pass thread_key or thread_name, not both")
+	}
+	if threadKey != "" {
+		if len(threadKey) > 64 || strings.ContainsAny(threadKey, "\r\n") {
+			return nil, errors.New("thread_key must be at most 64 characters without line breaks")
+		}
+		body["thread"] = map[string]any{"threadKey": threadKey}
+		query.Set("messageReplyOption", "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD")
+	} else if threadName != "" {
+		body["thread"] = map[string]any{"name": threadName}
+		query.Set("messageReplyOption", "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD")
+	}
 	return d.getJSONService(ctx, http.MethodPost, "https://chat.googleapis.com/v1/"+space+"/messages", query, body)
 }
 
@@ -674,16 +795,53 @@ func addDriveTimes(body, args map[string]any) {
 }
 
 func calendarEventBody(args map[string]any) map[string]any {
-	body := map[string]any{"summary": stringArg(args, "summary", ""), "description": stringArg(args, "description", ""), "location": stringArg(args, "location", "")}
-	start, end := stringArg(args, "start", ""), stringArg(args, "end", "")
-	body["start"], body["end"] = calendarTimeValue(start), calendarTimeValue(end)
-	if values, ok := args["attendees"].([]any); ok {
-		body["attendees"] = values
+	body := map[string]any{}
+	for _, key := range []string{"summary", "description", "location", "visibility"} {
+		if value, ok := args[key].(string); ok && strings.TrimSpace(value) != "" {
+			body[key] = value
+		}
 	}
-	if visibility := stringArg(args, "visibility", ""); visibility != "" {
-		body["visibility"] = visibility
+	if start := stringArg(args, "start", ""); start != "" {
+		body["start"] = calendarTimeValue(start)
+	}
+	if end := stringArg(args, "end", ""); end != "" {
+		body["end"] = calendarTimeValue(end)
+	}
+	if attendees := calendarAttendees(args["attendees"]); len(attendees) > 0 {
+		body["attendees"] = attendees
 	}
 	return body
+}
+
+func calendarAttendees(value any) []any {
+	var raw []string
+	switch typed := value.(type) {
+	case string:
+		if strings.TrimSpace(typed) == "__unchanged__" {
+			return nil
+		}
+		raw = strings.Split(typed, ",")
+	case []string:
+		raw = typed
+	case []any:
+		for _, item := range typed {
+			switch entry := item.(type) {
+			case string:
+				raw = append(raw, entry)
+			case map[string]any:
+				if email := strings.TrimSpace(stringArg(entry, "email", "")); email != "" {
+					raw = append(raw, email)
+				}
+			}
+		}
+	}
+	attendees := make([]any, 0, len(raw))
+	for _, email := range raw {
+		if email = strings.TrimSpace(email); email != "" {
+			attendees = append(attendees, map[string]any{"email": email})
+		}
+	}
+	return attendees
 }
 
 func calendarTimeValue(value string) map[string]any {
@@ -716,6 +874,77 @@ func splitCSV(value any) []string {
 		}
 	}
 	return result
+}
+
+type uploadSource struct {
+	file   *os.File
+	size   int64
+	digest [32]byte
+}
+
+func (d *Dispatcher) openUploadFile(path string) (uploadSource, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return uploadSource{}, errors.New("local_path is required")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return uploadSource{}, fmt.Errorf("resolve local_path: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return uploadSource{}, fmt.Errorf("resolve local_path symlinks: %w", err)
+	}
+	root := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_ROOT"))
+	if d != nil && d.RequireUploadRoot && root == "" {
+		return uploadSource{}, errors.New("GOOGLE_UPLOAD_ROOT is required for daemon uploads")
+	}
+	if root != "" {
+		resolvedRoot, rootErr := filepath.EvalSymlinks(root)
+		if rootErr != nil {
+			return uploadSource{}, fmt.Errorf("resolve GOOGLE_UPLOAD_ROOT: %w", rootErr)
+		}
+		relative, relErr := filepath.Rel(resolvedRoot, resolved)
+		if relErr != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
+			return uploadSource{}, errors.New("local_path must be inside GOOGLE_UPLOAD_ROOT")
+		}
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return uploadSource{}, fmt.Errorf("stat local_path: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return uploadSource{}, errors.New("local_path must reference a regular file")
+	}
+	maxBytes := int64(64 << 20)
+	if configured := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_MAX_BYTES")); configured != "" {
+		if parsed, parseErr := strconv.ParseInt(configured, 10, 64); parseErr == nil && parsed > 0 {
+			maxBytes = parsed
+		}
+	}
+	if info.Size() > maxBytes {
+		return uploadSource{}, fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
+	file, err := os.Open(resolved)
+	if err != nil {
+		return uploadSource{}, fmt.Errorf("open local_path: %w", err)
+	}
+	digest := sha256.New()
+	if _, err := io.CopyN(digest, file, maxBytes+1); err != nil && !errors.Is(err, io.EOF) {
+		_ = file.Close()
+		return uploadSource{}, fmt.Errorf("hash local_path: %w", err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		_ = file.Close()
+		return uploadSource{}, fmt.Errorf("rewind local_path: %w", err)
+	}
+	if info.Size() > maxBytes {
+		_ = file.Close()
+		return uploadSource{}, fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
+	var checksum [32]byte
+	copy(checksum[:], digest.Sum(nil))
+	return uploadSource{file: file, size: info.Size(), digest: checksum}, nil
 }
 
 func titleHeader(value string) string {
