@@ -131,11 +131,13 @@ func ExchangeAuthCode(ctx context.Context, paths state.Paths, input string) erro
 	if err != nil {
 		return err
 	}
-	code, returnedState, grantedScopes, err := parseCallback(input)
+	trimmedInput := strings.TrimSpace(input)
+	callbackURL := strings.HasPrefix(trimmedInput, "http://") || strings.HasPrefix(trimmedInput, "https://")
+	code, returnedState, grantedScopes, err := parseCallback(trimmedInput)
 	if err != nil {
 		return err
 	}
-	if returnedState != "" && returnedState != pending.State {
+	if callbackURL && (returnedState == "" || returnedState != pending.State) {
 		return errors.New("OAuth state mismatch, run auth-url again")
 	}
 	data, err := os.ReadFile(paths.ClientSecret)

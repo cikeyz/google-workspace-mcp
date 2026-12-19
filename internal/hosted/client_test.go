@@ -76,6 +76,43 @@ func TestCallReturnsTypedRPCError(t *testing.T) {
 	}
 }
 
+func TestCallPreservesSessionIDFromResponse(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Set(SessionIDHeader, "session-1")
+		} else if got := r.Header.Get(SessionIDHeader); got != "session-1" {
+			t.Errorf("session header = %q, want session-1", got)
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	}))
+	defer server.Close()
+	client := NewClient(server.URL)
+	if _, err := client.Call(context.Background(), "initialize", nil, RequestMetadata{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Call(context.Background(), "tools/list", nil, RequestMetadata{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCallCapsHostedErrorBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write(make([]byte, maxHostedErrorBytes+1024))
+	}))
+	defer server.Close()
+	_, err := NewClient(server.URL).Call(context.Background(), "tools/list", nil, RequestMetadata{})
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("error = %T %v", err, err)
+	}
+	if len(httpErr.Body) > maxHostedErrorBytes+len("... (truncated)") {
+		t.Fatalf("hosted error body length = %d", len(httpErr.Body))
+	}
+}
+
 func TestListToolsDecodesSchemas(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request Request
