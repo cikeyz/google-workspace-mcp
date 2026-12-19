@@ -21,10 +21,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const (
-	defaultDaemonAddress  = "127.0.0.1:8765"
-	daemonShutdownTimeout = 5 * time.Second
-)
+const defaultDaemonAddress = "127.0.0.1:8765"
+
+var daemonShutdownTimeout = 5 * time.Second
 
 // HTTPHandler exposes one server instance through the MCP Streamable HTTP
 // transport. Stateless mode is intentional. The process owns the staged-write
@@ -169,6 +168,7 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 	var pendingMu sync.Mutex
 	pending := make(map[string]context.CancelFunc)
 	var outputMu sync.Mutex
+	var outputErr error
 	var requests sync.WaitGroup
 	initialized := false
 	for scanner.Scan() {
@@ -207,7 +207,9 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 			if err != nil {
 				outputMu.Lock()
 				defer outputMu.Unlock()
-				_ = writeShimError(output, requestLine, err.Error())
+				if writeErr := writeShimError(output, requestLine, err.Error()); writeErr != nil && outputErr == nil {
+					outputErr = writeErr
+				}
 				return
 			}
 			request.Header.Set("Content-Type", "application/json")
@@ -233,7 +235,9 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 				}
 				outputMu.Lock()
 				defer outputMu.Unlock()
-				_ = writeShimError(output, requestLine, err.Error())
+				if writeErr := writeShimError(output, requestLine, err.Error()); writeErr != nil && outputErr == nil {
+					outputErr = writeErr
+				}
 				return
 			}
 			if value := response.Header.Get("MCP-Session-Id"); value != "" {
@@ -246,7 +250,9 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 			if readErr != nil {
 				outputMu.Lock()
 				defer outputMu.Unlock()
-				_ = writeShimError(output, requestLine, readErr.Error())
+				if writeErr := writeShimError(output, requestLine, readErr.Error()); writeErr != nil && outputErr == nil {
+					outputErr = writeErr
+				}
 				return
 			}
 			body = decodeShimResponse(body)
@@ -256,7 +262,9 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 				}
 				outputMu.Lock()
 				defer outputMu.Unlock()
-				_, _ = output.Write(append(body, '\n'))
+				if _, writeErr := output.Write(append(body, '\n')); writeErr != nil && outputErr == nil {
+					outputErr = writeErr
+				}
 				return
 			}
 			if len(body) == 0 {
@@ -272,7 +280,9 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 			}
 			outputMu.Lock()
 			defer outputMu.Unlock()
-			_, _ = output.Write(append(body, '\n'))
+			if _, writeErr := output.Write(append(body, '\n')); writeErr != nil && outputErr == nil {
+				outputErr = writeErr
+			}
 		}
 		// MCP negotiation must complete before later calls inherit the
 		// negotiated protocol version and session ID. Once initialized, calls
@@ -293,6 +303,11 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 		return err
 	}
 	requests.Wait()
+	outputMu.Lock()
+	defer outputMu.Unlock()
+	if outputErr != nil {
+		return outputErr
+	}
 	return nil
 }
 
@@ -319,7 +334,9 @@ func shimCancelRequestID(line []byte) (string, bool) {
 			RequestID json.RawMessage `json:"requestId"`
 		} `json:"params"`
 	}
-	if err := json.Unmarshal(line, &message); err != nil || message.Method != "$/cancelRequest" || len(message.Params.RequestID) == 0 {
+	if err := json.Unmarshal(line, &message); err != nil ||
+		(message.Method != "$/cancelRequest" && message.Method != "notifications/cancelled") ||
+		len(message.Params.RequestID) == 0 {
 		return "", false
 	}
 	var id any

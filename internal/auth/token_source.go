@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/state"
@@ -117,12 +118,15 @@ func (t *tokenEnvelope) OAuthToken() *oauth2.Token {
 }
 
 type persistingTokenSource struct {
+	mu       sync.Mutex
 	source   oauth2.TokenSource
 	path     string
 	template tokenEnvelope
 }
 
 func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	token, err := s.source.Token()
 	if err != nil {
 		return nil, err

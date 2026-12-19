@@ -133,6 +133,56 @@ func TestServeDaemonCanceledClosedListenerDoesNotBlock(t *testing.T) {
 	}
 }
 
+func TestServeDaemonForceClosesInflightRequestAfterShutdownTimeout(t *testing.T) {
+	previousTimeout := daemonShutdownTimeout
+	daemonShutdownTimeout = 25 * time.Millisecond
+	defer func() { daemonShutdownTimeout = previousTimeout }()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	requestCanceled := make(chan struct{})
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+		close(requestCanceled)
+	})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- serveDaemon(ctx, server, listener) }()
+	responseDone := make(chan error, 1)
+	go func() {
+		response, requestErr := http.Get("http://" + listener.Addr().String())
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		responseDone <- requestErr
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("request did not start")
+	}
+	cancel()
+	select {
+	case <-requestCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("force close did not cancel the in-flight request")
+	}
+	select {
+	case <-result:
+	case <-time.After(2 * time.Second):
+		t.Fatal("serveDaemon did not return after force close")
+	}
+	select {
+	case <-responseDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("HTTP client did not observe the closed response")
+	}
+}
+
 func TestStreamableHTTPHandlerAdvertisesTools(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -230,7 +280,7 @@ func TestStdioShimCancellationClosesInFlightRequest(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("shim request did not start")
 	}
-	if _, err := io.WriteString(writer, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"requestId\":2}}\n"); err != nil {
+	if _, err := io.WriteString(writer, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2}}\n"); err != nil {
 		t.Fatal(err)
 	}
 	_ = writer.Close()
@@ -241,6 +291,40 @@ func TestStdioShimCancellationClosesInFlightRequest(t *testing.T) {
 	}
 	if err := <-result; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("shim = %v", err)
+	}
+}
+
+func TestShimCancelRequestIDKeepsLegacyCompatibility(t *testing.T) {
+	for _, method := range []string{"notifications/cancelled", "$/cancelRequest"} {
+		line := []byte(`{"jsonrpc":"2.0","method":"` + method + `","params":{"requestId":"request-1"}}`)
+		if got, ok := shimCancelRequestID(line); !ok || got != `"request-1"` {
+			t.Fatalf("shimCancelRequestID(%s) = %q, %v", method, got, ok)
+		}
+	}
+}
+
+type failingShimWriter struct{}
+
+func (failingShimWriter) Write([]byte) (int, error) {
+	return 0, errors.New("output is closed")
+}
+
+func TestStdioShimPropagatesOutputWriteError(t *testing.T) {
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var message map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+			t.Fatal(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      message["id"],
+			"result":  map[string]any{"protocolVersion": "2025-11-25"},
+		})
+	}))
+	defer httpServer.Close()
+	input := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}` + "\n")
+	if err := RunStdioShim(context.Background(), httpServer.URL, input, failingShimWriter{}); err == nil || !strings.Contains(err.Error(), "output is closed") {
+		t.Fatalf("RunStdioShim error = %v", err)
 	}
 }
 

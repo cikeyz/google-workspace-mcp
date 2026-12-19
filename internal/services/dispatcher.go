@@ -52,9 +52,11 @@ func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any)
 		// Validation accepts case-insensitive input, while the API contract does
 		// not guarantee that lowercase enum values are accepted.
 		args["value_input_option"] = valueInputOption
-		if strings.TrimSpace(stringArg(args, "major_dimension", "ROWS")) != "ROWS" {
+		majorDimension := strings.ToUpper(strings.TrimSpace(stringArg(args, "major_dimension", "ROWS")))
+		if majorDimension != "ROWS" {
 			return errors.New("major_dimension must be ROWS")
 		}
+		args["major_dimension"] = majorDimension
 		if name == "google_sheets_append" {
 			insertDataOption := strings.ToUpper(strings.TrimSpace(stringArg(args, "insert_data_option", "INSERT_ROWS")))
 			if insertDataOption != "INSERT_ROWS" && insertDataOption != "OVERWRITE" {
@@ -87,11 +89,18 @@ func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any)
 			return errors.New("anyone_with_link_acknowledged must be true for a public link")
 		}
 	case "google_docs_update":
-		if docsRequestsDestructive(args["requests"]) && !boolArg(args, "destructive_acknowledged", false) {
+		destructive, err := validateDocsRequests(args["requests"])
+		if err != nil {
+			return err
+		}
+		if destructive && !boolArg(args, "destructive_acknowledged", false) {
 			return errors.New("batch deletes or replaces document content: destructive_acknowledged must be true")
 		}
 	case "google_slides_update":
-		destructive, deckWide := slidesRequestsSafety(args["requests"])
+		destructive, deckWide, err := validateSlidesRequests(args["requests"])
+		if err != nil {
+			return err
+		}
 		if destructive && !boolArg(args, "destructive_acknowledged", false) {
 			return errors.New("batch deletes Slides content or objects: destructive_acknowledged must be true")
 		}
@@ -139,50 +148,79 @@ func firstFormulaCell(values any) (row, col int, value string, ok bool) {
 }
 
 func docsRequestsDestructive(raw any) bool {
+	destructive, _ := validateDocsRequests(raw)
+	return destructive
+}
+
+var docsRequestTypes = map[string]struct{}{
+	"insertText": {}, "deleteContentRange": {}, "replaceAllText": {}, "updateTextStyle": {},
+}
+
+var slidesRequestTypes = map[string]struct{}{
+	"createSlide": {}, "insertText": {}, "deleteText": {}, "deleteObject": {},
+	"replaceAllText": {}, "replaceAllShapesWithImage": {},
+}
+
+func validateRequestList(raw any, allowed map[string]struct{}, label string) ([]map[string]any, error) {
 	requests, ok := raw.([]any)
-	if !ok {
-		return false
+	if !ok || len(requests) == 0 {
+		return nil, fmt.Errorf("%s requests must be a non-empty list", label)
 	}
-	for _, item := range requests {
+	validated := make([]map[string]any, 0, len(requests))
+	for index, item := range requests {
 		request, ok := item.(map[string]any)
-		if !ok {
-			continue
+		if !ok || len(request) != 1 {
+			return nil, fmt.Errorf("%s request %d must be a single-key object", label, index)
 		}
 		for key := range request {
+			if _, ok := allowed[key]; !ok {
+				return nil, fmt.Errorf("unsupported %s request %q", label, key)
+			}
+		}
+		validated = append(validated, request)
+	}
+	return validated, nil
+}
+
+func validateDocsRequests(raw any) (bool, error) {
+	requests, err := validateRequestList(raw, docsRequestTypes, "Docs")
+	if err != nil {
+		return false, err
+	}
+	for _, request := range requests {
+		for key := range request {
 			switch key {
-			case "deleteContentRange", "replaceAllText", "deleteTableRow", "deleteTableColumn", "deleteTab", "deleteHeader", "deleteFooter", "replaceNamedRangeContent", "deleteNamedRange", "deletePositionedObject":
-				return true
+			case "deleteContentRange", "replaceAllText":
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 func slidesRequestsSafety(raw any) (destructive, deckWide bool) {
-	requests, ok := raw.([]any)
-	if !ok {
-		return false, false
+	destructive, deckWide, _ = validateSlidesRequests(raw)
+	return destructive, deckWide
+}
+
+func validateSlidesRequests(raw any) (destructive, deckWide bool, err error) {
+	requests, err := validateRequestList(raw, slidesRequestTypes, "Slides")
+	if err != nil {
+		return false, false, err
 	}
-	for _, item := range requests {
-		request, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
+	for _, request := range requests {
 		for key, rawValue := range request {
 			switch key {
-			case "deleteText", "deleteObject", "deleteTableRow", "deleteTableColumn", "deleteParagraphBullets":
+			case "deleteText", "deleteObject":
 				destructive = true
 			case "replaceAllText":
 				destructive = true
 				value, _ := rawValue.(map[string]any)
-				if len(value) == 0 {
-					deckWide = true
-					continue
-				}
 				if !hasAnyItems(value["pageObjectIds"]) {
 					deckWide = true
 				}
 			case "replaceAllShapesWithImage":
+				destructive = true
 				value, _ := rawValue.(map[string]any)
 				if !hasAnyItems(value["pageObjectIds"]) {
 					deckWide = true
@@ -190,15 +228,31 @@ func slidesRequestsSafety(raw any) (destructive, deckWide bool) {
 			}
 		}
 	}
-	return destructive, deckWide
+	return destructive, deckWide, nil
 }
 
 func hasAnyItems(value any) bool {
 	switch items := value.(type) {
 	case []any:
-		return len(items) > 0
+		if len(items) == 0 {
+			return false
+		}
+		for _, item := range items {
+			if text, ok := item.(string); !ok || strings.TrimSpace(text) == "" {
+				return false
+			}
+		}
+		return true
 	case []string:
-		return len(items) > 0
+		if len(items) == 0 {
+			return false
+		}
+		for _, item := range items {
+			if strings.TrimSpace(item) == "" {
+				return false
+			}
+		}
+		return true
 	default:
 		return false
 	}
@@ -296,6 +350,9 @@ func hasListEnvelope(value any) bool {
 	object, ok := value.(map[string]any)
 	if !ok {
 		return false
+	}
+	if isListMetadataOnly(object) {
+		return true
 	}
 	items, ok := object["items"]
 	if !ok || items == nil {
@@ -597,9 +654,6 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 		}
 		return normalized
 	}
-	if object["items"] != nil && (object["has_more"] != nil || object["next_page_token"] != nil) {
-		return result
-	}
 	keys := map[string][]string{
 		"google_drive_search":              {"files"},
 		"google_drive_recent":              {"files"},
@@ -630,6 +684,12 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 	if !ok {
 		return result
 	}
+	if object["items"] != nil && (object["has_more"] != nil || object["next_page_token"] != nil) {
+		if _, ok := object["items"].([]any); ok {
+			return result
+		}
+		return result
+	}
 	var items []any
 	for _, key := range candidateKeys {
 		if candidate, exists := object[key].([]any); exists {
@@ -638,7 +698,10 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 		}
 	}
 	if items == nil {
-		return result
+		if !isListMetadataOnly(object) {
+			return result
+		}
+		items = []any{}
 	}
 	token := stringValue(object["nextPageToken"])
 	if token == "" {
@@ -672,4 +735,17 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 		}
 	}
 	return out
+}
+
+func isListMetadataOnly(object map[string]any) bool {
+	for key := range object {
+		switch key {
+		case "nextPageToken", "next_page_token", "hasMoreItems", "has_more", "result_count",
+			"incompleteSearch", "incomplete_search", "resultSizeEstimate", "result_size_estimate",
+			"accessRole", "access_role", "provenance":
+		default:
+			return false
+		}
+	}
+	return true
 }

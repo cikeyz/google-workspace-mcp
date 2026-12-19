@@ -22,3 +22,22 @@ func TestInputSchemaPreservesLegacyParameters(t *testing.T) {
 		t.Fatalf("values item type = %#v", got)
 	}
 }
+
+func TestInputSchemaOmitsUnknownArrayItems(t *testing.T) {
+	schema := InputSchema(LegacyTool{Parameters: []ParameterSpec{
+		{Name: "untyped", Type: "list"},
+		{Name: "unknown", Type: "List[CustomValue]"},
+		{Name: "known", Type: "List[str]"},
+	}})
+	properties := schema["properties"].(map[string]any)
+	for _, name := range []string{"untyped", "unknown"} {
+		property := properties[name].(map[string]any)
+		if _, ok := property["items"]; ok {
+			t.Fatalf("%s schema unexpectedly claims unknown items: %#v", name, property)
+		}
+	}
+	known := properties["known"].(map[string]any)
+	if got := known["items"].(map[string]any)["type"]; got != "string" {
+		t.Fatalf("known item type = %#v", got)
+	}
+}

@@ -208,7 +208,7 @@ func TestHostedMalformedListFallsBackToLocalREST(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/mcp/v1":
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"provenance":{"backend":"hosted_mcp"}}}`))
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"unexpected":"malformed"}}`))
 		case "/drive/v3/drives":
 			_, _ = w.Write([]byte(`{"drives":[{"id":"local-drive"}]}`))
 		default:
@@ -229,12 +229,41 @@ func TestHostedMalformedListFallsBackToLocalREST(t *testing.T) {
 		t.Fatal(err)
 	}
 	object := result.(map[string]any)
-	if object["items"].([]any)[0].(map[string]any)["id"] != "local-drive" {
+	items, ok := object["items"].([]any)
+	if !ok || len(items) != 1 || items[0].(map[string]any)["id"] != "local-drive" {
 		t.Fatalf("result = %#v", result)
 	}
 	provenance := object["provenance"].(map[string]any)
 	if provenance["fallback_reason"] != "hosted_malformed_result" {
 		t.Fatalf("provenance = %#v", provenance)
+	}
+}
+
+func TestHostedEmptyListEnvelopeDoesNotFallbackToLocalREST(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/mcp/v1" {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+			return
+		}
+		t.Fatalf("unexpected local fallback path %s", r.URL.Path)
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	manifest, err := registry.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := NewHostedRouter(client, manifest)
+	api := googleapi.New(client)
+	api.BaseURL = server.URL
+	result, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_shared_drives", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object, ok := result.(map[string]any)
+	if !ok || len(object["items"].([]any)) != 0 || object["result_count"] != 0 {
+		t.Fatalf("empty hosted list = %#v", result)
 	}
 }
 
@@ -350,12 +379,16 @@ func TestSheetsSafetyValidationRestored(t *testing.T) {
 		"range_":             "Sheet1!A1",
 		"values":             []any{[]any{"value"}},
 		"value_input_option": "raw",
+		"major_dimension":    "rows",
 	}
 	if err := d.ValidateMutationArguments("google_sheets_update", canonicalArgs); err != nil {
 		t.Fatalf("lowercase RAW rejected: %v", err)
 	}
 	if canonicalArgs["value_input_option"] != "RAW" {
 		t.Fatalf("value_input_option was not canonicalized: %#v", canonicalArgs)
+	}
+	if canonicalArgs["major_dimension"] != "ROWS" {
+		t.Fatalf("major_dimension was not canonicalized: %#v", canonicalArgs)
 	}
 	appendArgs := map[string]any{
 		"spreadsheet_id":         "sheet-1",
@@ -540,20 +573,31 @@ func TestDocumentAndSlideAcknowledgementsMatchPythonSemantics(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected deck-wide acknowledgement")
 	}
-	for _, requestName := range []string{"replaceAllShapesWithImage", "deleteTableRow", "deleteTableColumn", "deleteParagraphBullets"} {
-		args := map[string]any{
+	shapeArgs := map[string]any{
+		"requests":                 []any{map[string]any{"replaceAllShapesWithImage": map[string]any{"pageObjectIds": []any{"slide-1"}}}},
+		"destructive_acknowledged": true,
+	}
+	if err := d.ValidateMutationArguments("google_slides_update", shapeArgs); err != nil {
+		t.Fatalf("scoped replaceAllShapesWithImage rejected: %v", err)
+	}
+	if err := d.ValidateMutationArguments("google_slides_update", map[string]any{
+		"requests": []any{map[string]any{"replaceAllShapesWithImage": map[string]any{"pageObjectIds": []any{"slide-1"}}}},
+	}); err == nil {
+		t.Fatal("expected destructive acknowledgement for scoped replaceAllShapesWithImage")
+	}
+	for _, requestName := range []string{"deleteTableRow", "deleteTableColumn", "deleteParagraphBullets", "unknownRequest"} {
+		if err := d.ValidateMutationArguments("google_slides_update", map[string]any{
 			"requests":                 []any{map[string]any{requestName: map[string]any{}}},
 			"destructive_acknowledged": true,
+		}); err == nil {
+			t.Fatalf("expected unsupported Slides request %s to fail closed", requestName)
 		}
-		if requestName == "replaceAllShapesWithImage" {
-			if err := d.ValidateMutationArguments("google_slides_update", args); err == nil {
-				t.Fatalf("expected deck-wide acknowledgement for %s", requestName)
-			}
-			args["deck_wide_acknowledged"] = true
-		}
-		if err := d.ValidateMutationArguments("google_slides_update", args); err != nil {
-			t.Fatalf("destructive Slides request %s rejected after acknowledgement: %v", requestName, err)
-		}
+	}
+	if err := d.ValidateMutationArguments("google_docs_update", map[string]any{
+		"requests":                 []any{map[string]any{"unknownRequest": map[string]any{}}},
+		"destructive_acknowledged": true,
+	}); err == nil {
+		t.Fatal("expected unsupported Docs request to fail closed")
 	}
 }
 
