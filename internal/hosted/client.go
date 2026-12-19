@@ -184,7 +184,9 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 		metadata.Capabilities = &c.Capabilities
 	}
 	if metadata.SessionID == "" {
+		c.mu.Lock()
 		metadata.SessionID = c.SessionID
+		c.mu.Unlock()
 	}
 	requestParams := withMetadata(method, params, metadata)
 	c.mu.Lock()
