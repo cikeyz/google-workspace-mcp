@@ -1,0 +1,6225 @@
+{
+  "schema_version": "1.0.0",
+  "source": {
+    "server_name": "google-workspace",
+    "python_version_label": "2.6",
+    "source_file": "server.py",
+    "source_sha256_lf": "f9c86913bb92eb8a1b832d7ea97028c09f73228934f379063ce731bbab079a96",
+    "generator": "scripts/google-workspace-manifest.py"
+  },
+  "counts": {
+    "legacy_tools": 90,
+    "legacy_prompts": 4,
+    "legacy_staged_writes": 38,
+    "legacy_staged_writes_with_revalidate": 28,
+    "legacy_tools_with_hosted_overlap": 53,
+    "legacy_tools_by_service": {
+      "auth": 1,
+      "write_control": 3,
+      "sheets": 7,
+      "drive": 30,
+      "docs": 4,
+      "forms": 3,
+      "gmail": 8,
+      "calendar": 10,
+      "people": 5,
+      "slides": 3,
+      "tasks": 6,
+      "chat": 7,
+      "meet": 2,
+      "universal": 1
+    },
+    "hosted_ga_products": 9,
+    "hosted_ga_tools_total": 101,
+    "hosted_ga_tools_in_scope": 100,
+    "hosted_ga_tools_overlapping": 55,
+    "hosted_ga_tools_unique_to_add": 45,
+    "hosted_ga_tools_excluded": 1
+  },
+  "overlap_policy": {
+    "preserve_legacy_names": true,
+    "allow_duplicate_hosted_aliases": false,
+    "new_capability_naming_pattern": "google_<product>_<action>",
+    "partial_overlap_rule": "Keep one canonical legacy google_* tool; extend schemas additively with backward-compatible optional parameters and route internally between hosted MCP and local REST.",
+    "new_tool_rule": "Add a new google_<product>_<action> tool only for genuinely new hosted-only capabilities or user-level REST gaps not already covered by a legacy tool."
+  },
+  "routing_policy": {
+    "preferred_backend_default": "hosted_mcp",
+    "local_rest_role": "hosted_gaps_and_hardened_local_contracts",
+    "read_auto_fallback_allowed_on": [
+      "unsupported_hosted_capability",
+      "transport_timeout_or_connection_error",
+      "dns_or_tls_error",
+      "http_502_503_504_after_bounded_retry"
+    ],
+    "auto_fallback_forbidden_on": [
+      "http_429_rate_or_quota_limit",
+      "http_403_quota_or_policy_error",
+      "http_401_authentication_error",
+      "http_400_argument_error",
+      "elicitation_denial",
+      "mcp_protocol_error_e_g_minus_32020"
+    ],
+    "quota_rest_fallback": "explicit_operator_opt_in_read_only",
+    "write_failover_policy": "never_auto_failover_after_uncertain_response",
+    "provenance_fields": [
+      "backend",
+      "upstream_tool",
+      "endpoint_mode",
+      "fallback_reason"
+    ]
+  },
+  "hosted_boundary": {
+    "verification_status": "documented_only",
+    "verification_note": "Derived from official Google Workspace MCP documentation without live hosted credentials or network probes. Live hosted MCP protocol negotiation and tool discovery remain a separate runtime verification gate.",
+    "documentation_sources": [
+      "documents/developers.google.com/workspace/guides/mcp-server-tools",
+      "documents/developers.google.com/workspace/guides/configure-mcp-servers"
+    ],
+    "account_boundary": "user_level_workspace",
+    "excluded_surfaces": [
+      "admin_sdk",
+      "google_vault",
+      "organization_directory",
+      "cloud_identity_admin"
+    ],
+    "ga_products": [
+      {
+        "product": "gmail",
+        "base_url": "https://gmailmcp.googleapis.com",
+        "v1_endpoint": "https://gmailmcp.googleapis.com/mcp/v1",
+        "v1self_endpoint": "https://gmailmcp.googleapis.com/mcp/v1self",
+        "supports_elicitation": true,
+        "ga_tool_count": 30,
+        "in_scope_tool_count": 30,
+        "overlapping_tool_count": 8,
+        "hosted_only_tool_count": 22,
+        "excluded_tool_count": 0
+      },
+      {
+        "product": "drive",
+        "base_url": "https://drivemcp.googleapis.com",
+        "v1_endpoint": "https://drivemcp.googleapis.com/mcp/v1",
+        "v1self_endpoint": "https://drivemcp.googleapis.com/mcp/v1self",
+        "supports_elicitation": true,
+        "ga_tool_count": 18,
+        "in_scope_tool_count": 18,
+        "overlapping_tool_count": 15,
+        "hosted_only_tool_count": 3,
+        "excluded_tool_count": 0
+      },
+      {
+        "product": "docs",
+        "base_url": "https://docsmcp.googleapis.com",
+        "v1_endpoint": "https://docsmcp.googleapis.com/mcp/v1",
+        "v1self_endpoint": "https://docsmcp.googleapis.com/mcp/v1self",
+        "supports_elicitation": true,
+        "ga_tool_count": 2,
+        "in_scope_tool_count": 2,
+        "overlapping_tool_count": 2,
+        "hosted_only_tool_count": 0,
+        "excluded_tool_count": 0
+      },
+      {
+        "product": "sheets",
+        "base_url": "https://sheetsmcp.googleapis.com",
+        "v1_endpoint": "https://sheetsmcp.googleapis.com/mcp/v1",
+        "v1self_endpoint": "https://sheetsmcp.googleapis.com/mcp/v1self",
+        "supports_elicitation": true,
+        "ga_tool_count": 9,
+        "in_scope_tool_count": 9,
+        "overlapping_tool_count": 5,
+        "hosted_only_tool_count": 4,
+        "excluded_tool_count": 0
+      },
+      {
+        "product": "slides",
+        "base_url": "https://slidesmcp.googleapis.com",
+        "v1_endpoint": "https://slidesmcp.googleapis.com/mcp/v1",
+        "v1self_endpoint": "https://slidesmcp.googleapis.com/mcp/v1self",
+        "supports_elicitation": true,
+        "ga_tool_count": 4,
+        "in_scope_tool_count": 4,
+        "overlapping_tool_count": 2,
+        "hosted_only_tool_count": 2,
+        "excluded_tool_count": 0
+      },
+      {
+        "product": "calendar",
+        "base_url": "https://calendarmcp.googleapis.com",
+        "v1_endpoint": "https://calendarmcp.googleapis.com/mcp/v1",
+        "v1self_endpoint": "https://calendarmcp.googleapis.com/mcp/v1self",
+        "supports_elicitation": true,
+        "ga_tool_count": 9,
+        "in_scope_tool_count": 9,
+        "overlapping_tool_count": 9,
+        "hosted_only_tool_count": 0,
+        "excluded_tool_count": 0
+      },
+      {
+        "product": "chat",
+        "base_url": "https://chatmcp.googleapis.com",
+        "v1_endpoint": "https://chatmcp.googleapis.com/mcp/v1",
+        "v1self_endpoint": "https://chatmcp.googleapis.com/mcp/v1self",
+        "supports_elicitation": true,
+        "ga_tool_count": 14,
+        "in_scope_tool_count": 14,
+        "overlapping_tool_count": 6,
+        "hosted_only_tool_count": 8,
+        "excluded_tool_count": 0
+      },
+      {
+        "product": "tasks",
+        "base_url": "https://tasksmcp.googleapis.com",
+        "v1_endpoint": "https://tasksmcp.googleapis.com/mcp/v1",
+        "v1self_endpoint": "https://tasksmcp.googleapis.com/mcp/v1self",
+        "supports_elicitation": true,
+        "ga_tool_count": 12,
+        "in_scope_tool_count": 12,
+        "overlapping_tool_count": 6,
+        "hosted_only_tool_count": 6,
+        "excluded_tool_count": 0
+      },
+      {
+        "product": "people",
+        "base_url": "https://people.googleapis.com",
+        "v1_endpoint": "https://people.googleapis.com/mcp/v1",
+        "v1self_endpoint": null,
+        "supports_elicitation": false,
+        "ga_tool_count": 3,
+        "in_scope_tool_count": 2,
+        "overlapping_tool_count": 2,
+        "hosted_only_tool_count": 0,
+        "excluded_tool_count": 1
+      }
+    ],
+    "excluded_tools": [
+      {
+        "product": "people",
+        "upstream_tool": "search_directory_people",
+        "mutability": "read",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "reason": "organization_level_directory",
+        "note": "Searches the organization Google Workspace directory; excluded by the user-level personal account boundary."
+      }
+    ],
+    "non_ga_preview_servers": [
+      {
+        "product": "classroom",
+        "v1_endpoint": "https://classroommcp.googleapis.com/mcp/v1",
+        "status": "developer_preview",
+        "included_in_ga_boundary": false,
+        "note": "Developer Preview server; excluded from the GA hosted inventory."
+      },
+      {
+        "product": "universal_search",
+        "v1_endpoint": "https://workspacemcp.googleapis.com/mcp/v1",
+        "status": "developer_preview",
+        "included_in_ga_boundary": false,
+        "note": "Developer Preview server; legacy google_universal_search continues to use local REST fan-out across Gmail, Drive, Calendar, and Contacts."
+      }
+    ],
+    "unique_hosted_only_capabilities": [
+      {
+        "proposed_name": "google_gmail_apply_sensitive_message_label",
+        "product": "gmail",
+        "upstream_tool": "apply_sensitive_message_label",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Google docs recommend trash_message or mark_message_spam instead; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_gmail_apply_sensitive_thread_label",
+        "product": "gmail",
+        "upstream_tool": "apply_sensitive_thread_label",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Google docs recommend trash_thread or mark_thread_spam instead; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_gmail_create_draft",
+        "product": "gmail",
+        "upstream_tool": "create_draft",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Creates a Gmail draft."
+      },
+      {
+        "proposed_name": "google_gmail_create_filter",
+        "product": "gmail",
+        "upstream_tool": "create_filter",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Requires gmail.settings.basic or gmail.settings.filters OAuth scope."
+      },
+      {
+        "proposed_name": "google_gmail_create_label",
+        "product": "gmail",
+        "upstream_tool": "create_label",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Creates a user Gmail label."
+      },
+      {
+        "proposed_name": "google_gmail_forward",
+        "product": "gmail",
+        "upstream_tool": "forward",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Forwards an existing message; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_gmail_get_draft",
+        "product": "gmail",
+        "upstream_tool": "get_draft",
+        "mutability": "read",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "direct_read",
+        "notes": "Reads a Gmail draft by ID."
+      },
+      {
+        "proposed_name": "google_gmail_label_thread",
+        "product": "gmail",
+        "upstream_tool": "label_thread",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Applies a label to an entire Gmail thread."
+      },
+      {
+        "proposed_name": "google_gmail_list_drafts",
+        "product": "gmail",
+        "upstream_tool": "list_drafts",
+        "mutability": "read",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "direct_read",
+        "notes": "Lists Gmail drafts."
+      },
+      {
+        "proposed_name": "google_gmail_list_filters",
+        "product": "gmail",
+        "upstream_tool": "list_filters",
+        "mutability": "read",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "direct_read",
+        "notes": "Lists Gmail filter rules."
+      },
+      {
+        "proposed_name": "google_gmail_mark_message_spam",
+        "product": "gmail",
+        "upstream_tool": "mark_message_spam",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Marks a single message as spam."
+      },
+      {
+        "proposed_name": "google_gmail_mark_thread_spam",
+        "product": "gmail",
+        "upstream_tool": "mark_thread_spam",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Marks an entire thread as spam."
+      },
+      {
+        "proposed_name": "google_gmail_reply",
+        "product": "gmail",
+        "upstream_tool": "reply",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Replies in-thread to an existing message; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_gmail_trash_message",
+        "product": "gmail",
+        "upstream_tool": "trash_message",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Moves a message to Gmail trash."
+      },
+      {
+        "proposed_name": "google_gmail_trash_thread",
+        "product": "gmail",
+        "upstream_tool": "trash_thread",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Moves a thread to Gmail trash."
+      },
+      {
+        "proposed_name": "google_gmail_unlabel_thread",
+        "product": "gmail",
+        "upstream_tool": "unlabel_thread",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Removes a label from an entire thread."
+      },
+      {
+        "proposed_name": "google_gmail_unmark_message_spam",
+        "product": "gmail",
+        "upstream_tool": "unmark_message_spam",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Removes spam classification from a message."
+      },
+      {
+        "proposed_name": "google_gmail_unmark_thread_spam",
+        "product": "gmail",
+        "upstream_tool": "unmark_thread_spam",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Removes spam classification from a thread."
+      },
+      {
+        "proposed_name": "google_gmail_untrash_message",
+        "product": "gmail",
+        "upstream_tool": "untrash_message",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Restores a trashed message."
+      },
+      {
+        "proposed_name": "google_gmail_untrash_thread",
+        "product": "gmail",
+        "upstream_tool": "untrash_thread",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Restores a trashed thread."
+      },
+      {
+        "proposed_name": "google_gmail_update_draft",
+        "product": "gmail",
+        "upstream_tool": "update_draft",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Updates an existing draft."
+      },
+      {
+        "proposed_name": "google_gmail_update_label",
+        "product": "gmail",
+        "upstream_tool": "update_label",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Renames or updates an existing label."
+      },
+      {
+        "proposed_name": "google_drive_get_shared_drive_metadata",
+        "product": "drive",
+        "upstream_tool": "get_shared_drive_metadata",
+        "mutability": "read",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "direct_read",
+        "notes": "Reads metadata for one shared drive."
+      },
+      {
+        "proposed_name": "google_drive_request_access",
+        "product": "drive",
+        "upstream_tool": "request_access",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Requests access to a restricted Drive file; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_drive_resolve_comment_thread",
+        "product": "drive",
+        "upstream_tool": "resolve_comment_thread",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Resolves a Drive comment thread; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_sheets_batch_clear_values",
+        "product": "sheets",
+        "upstream_tool": "batch_clear_values",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Clears cell values across one or more A1 ranges."
+      },
+      {
+        "proposed_name": "google_sheets_copy_sheet",
+        "product": "sheets",
+        "upstream_tool": "copy_sheet_to_another_spreadsheet",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Copies a single sheet tab to another spreadsheet."
+      },
+      {
+        "proposed_name": "google_sheets_update_formulas",
+        "product": "sheets",
+        "upstream_tool": "update_formulas",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Writes formulas to spreadsheet ranges."
+      },
+      {
+        "proposed_name": "google_sheets_update_spreadsheet",
+        "product": "sheets",
+        "upstream_tool": "update_spreadsheet",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Applies structural spreadsheet batch updates."
+      },
+      {
+        "proposed_name": "google_slides_read_slide_page",
+        "product": "slides",
+        "upstream_tool": "read_slide_page",
+        "mutability": "read",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "direct_read",
+        "notes": "Reads a single slide page resource."
+      },
+      {
+        "proposed_name": "google_slides_read_slide_page_thumbnail",
+        "product": "slides",
+        "upstream_tool": "read_slide_page_thumbnail",
+        "mutability": "read",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "direct_read",
+        "notes": "Fetches a thumbnail image reference for a slide page."
+      },
+      {
+        "proposed_name": "google_chat_add_membership",
+        "product": "chat",
+        "upstream_tool": "add_membership",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Adds a member to a Chat space; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_chat_add_reaction",
+        "product": "chat",
+        "upstream_tool": "add_reaction",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Adds an emoji reaction to a Chat message; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_chat_create_conversation",
+        "product": "chat",
+        "upstream_tool": "create_conversation",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Creates a new Chat space or conversation; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_chat_get_notification_settings",
+        "product": "chat",
+        "upstream_tool": "get_notification_settings",
+        "mutability": "read",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "direct_read",
+        "notes": "Reads notification settings for a Chat space."
+      },
+      {
+        "proposed_name": "google_chat_remove_membership",
+        "product": "chat",
+        "upstream_tool": "remove_membership",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Removes a member from a Chat space; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_chat_search_messages",
+        "product": "chat",
+        "upstream_tool": "search_messages",
+        "mutability": "read",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "direct_read",
+        "notes": "Searches messages across accessible Chat conversations."
+      },
+      {
+        "proposed_name": "google_chat_update_membership",
+        "product": "chat",
+        "upstream_tool": "update_membership",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1"
+        ],
+        "requires_v1_endpoint": true,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Updates a member role in a Chat space; /mcp/v1 elicitation only."
+      },
+      {
+        "proposed_name": "google_chat_update_notification_settings",
+        "product": "chat",
+        "upstream_tool": "update_notification_settings",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Updates notification settings for a Chat space."
+      },
+      {
+        "proposed_name": "google_tasks_complete_task",
+        "product": "tasks",
+        "upstream_tool": "complete_task",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Marks a task completed."
+      },
+      {
+        "proposed_name": "google_tasks_create_task_list",
+        "product": "tasks",
+        "upstream_tool": "create_task_list",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Creates a new task list."
+      },
+      {
+        "proposed_name": "google_tasks_move_task",
+        "product": "tasks",
+        "upstream_tool": "move_task",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Reorders or reparents a task within a task list."
+      },
+      {
+        "proposed_name": "google_tasks_uncomplete_task",
+        "product": "tasks",
+        "upstream_tool": "uncomplete_task",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Marks a completed task as needsAction."
+      },
+      {
+        "proposed_name": "google_tasks_undelete_task",
+        "product": "tasks",
+        "upstream_tool": "undelete_task",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Restores a deleted task."
+      },
+      {
+        "proposed_name": "google_tasks_update_task_list",
+        "product": "tasks",
+        "upstream_tool": "update_task_list",
+        "mutability": "write",
+        "endpoints": [
+          "/mcp/v1",
+          "/mcp/v1self"
+        ],
+        "requires_v1_endpoint": false,
+        "preferred_backend": "hosted_mcp",
+        "stage_policy": "staged_or_elicited_write_no_auto_failover",
+        "notes": "Renames an existing task list."
+      }
+    ]
+  },
+  "legacy_tools": [
+    {
+      "name": "google_auth_status",
+      "title": "Auth Status",
+      "service": "auth",
+      "source_line": 499,
+      "summary": "Report whether the Google OAuth token exists and is valid. Use this first.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false
+      },
+      "staged_write": {
+        "mode": "local_control",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [],
+      "return_type": "str",
+      "parameters": [],
+      "routing": {
+        "preferred_backend": "local_control",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_control",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "Local daemon state/control surface; never delegated upstream."
+      }
+    },
+    {
+      "name": "google_write_cancel",
+      "title": "Cancel Staged Write",
+      "service": "write_control",
+      "source_line": 475,
+      "summary": "Discard a staged Google Workspace write operation without applying anything.",
+      "mutability": "control",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false
+      },
+      "staged_write": {
+        "mode": "staged_control",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "audit_logged"
+        ]
+      },
+      "local_rest_services": [],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "operation_id",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_control",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_control",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "Local daemon state/control surface; never delegated upstream."
+      }
+    },
+    {
+      "name": "google_write_commit",
+      "title": "Commit Staged Write",
+      "service": "write_control",
+      "source_line": 440,
+      "summary": "APPLY a staged Google Workspace write operation. Single-use: after commit the",
+      "mutability": "control",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_control",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "audit_logged",
+          "cron_fail_closed",
+          "single_use_commit"
+        ]
+      },
+      "local_rest_services": [],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "operation_id",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_control",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_control",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "Local daemon state/control surface; never delegated upstream."
+      }
+    },
+    {
+      "name": "google_write_list_staged",
+      "title": "List Staged Writes",
+      "service": "write_control",
+      "source_line": 487,
+      "summary": "List all staged (not yet committed/cancelled) Google Workspace write operations.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": false
+      },
+      "staged_write": {
+        "mode": "staged_control",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [],
+      "return_type": "list",
+      "parameters": [],
+      "routing": {
+        "preferred_backend": "local_control",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_control",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "Local daemon state/control surface; never delegated upstream."
+      }
+    },
+    {
+      "name": "google_sheets_append",
+      "title": "Append Sheet Rows (staged)",
+      "service": "sheets",
+      "source_line": 623,
+      "summary": "STAGED write: append rows to a spreadsheet. values = list of rows, each a list of cell values.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "sheets:v4"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "spreadsheet_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "range_",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "values",
+          "type": "list",
+          "required": true
+        },
+        {
+          "name": "value_input_option",
+          "type": "str",
+          "required": false,
+          "default": "RAW"
+        },
+        {
+          "name": "insert_data_option",
+          "type": "str",
+          "required": false,
+          "default": "INSERT_ROWS"
+        },
+        {
+          "name": "allow_formulas",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "overwrite_acknowledged",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "sheets",
+            "tool": "append_values",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write; commit targets hosted append_values when supported and never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_sheets_conditional_formats",
+      "title": "Get Conditional Formats",
+      "service": "sheets",
+      "source_line": 2871,
+      "summary": "List conditional-format rules per tab of a spreadsheet (promotes the",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "sheets:v4"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "spreadsheet_id",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_sheets_create",
+      "title": "Create Spreadsheet (staged)",
+      "service": "sheets",
+      "source_line": 676,
+      "summary": "STAGED write: create a new spreadsheet with the given title and one tab",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "sheets:v4"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "title",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "sheet_name",
+          "type": "str",
+          "required": false,
+          "default": "Sheet1"
+        },
+        {
+          "name": "locale",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "time_zone",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "row_count",
+          "type": "int",
+          "required": false,
+          "default": 0
+        },
+        {
+          "name": "column_count",
+          "type": "int",
+          "required": false,
+          "default": 0
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_sheets_insert_dimension",
+      "title": "Insert Sheet Dimension (staged)",
+      "service": "sheets",
+      "source_line": 3266,
+      "summary": "STAGED write: insert empty rows or columns into one sheet tab (shifts existing",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "sheets:v4"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "spreadsheet_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "sheet_id",
+          "type": "int",
+          "required": true
+        },
+        {
+          "name": "dimension",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "start_index",
+          "type": "int",
+          "required": true
+        },
+        {
+          "name": "end_index",
+          "type": "int",
+          "required": true
+        },
+        {
+          "name": "inherit_from_before",
+          "type": "bool",
+          "required": false,
+          "default": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "sheets",
+            "tool": "insert_dimension",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write with sheet-tab revalidation on commit; never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_sheets_metadata",
+      "title": "Get Spreadsheet Metadata",
+      "service": "sheets",
+      "source_line": 514,
+      "summary": "Get a spreadsheet's full metadata: title, all sheet tabs with sheetId, index,",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "sheets:v4"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "spreadsheet_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "ranges",
+          "type": "list | None",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "include_grid_data",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "fields",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "sheets",
+            "tool": "get_spreadsheet",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; local REST fallback supports legacy raw fields/include_grid_data/full passthroughs."
+      }
+    },
+    {
+      "name": "google_sheets_read",
+      "title": "Read Sheet Range",
+      "service": "sheets",
+      "source_line": 536,
+      "summary": "Read cells from a spreadsheet. range_ like 'Sheet1!A1:D10' or 'A1:D10'.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "sheets:v4"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "spreadsheet_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "range_",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "major_dimension",
+          "type": "str",
+          "required": false,
+          "default": "ROWS"
+        },
+        {
+          "name": "value_render_option",
+          "type": "str",
+          "required": false,
+          "default": "FORMATTED_VALUE"
+        },
+        {
+          "name": "date_time_render_option",
+          "type": "str",
+          "required": false,
+          "default": "SERIAL_NUMBER"
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "sheets",
+            "tool": "get_values",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_sheets_update",
+      "title": "Update Sheet Range (staged)",
+      "service": "sheets",
+      "source_line": 571,
+      "summary": "STAGED write: overwrite cells in a spreadsheet. values = list of rows, each a list",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "sheets:v4"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "spreadsheet_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "range_",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "values",
+          "type": "list",
+          "required": true
+        },
+        {
+          "name": "value_input_option",
+          "type": "str",
+          "required": false,
+          "default": "RAW"
+        },
+        {
+          "name": "major_dimension",
+          "type": "str",
+          "required": false,
+          "default": "ROWS"
+        },
+        {
+          "name": "allow_formulas",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "sheets",
+            "tool": "update_values",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write with live-cell revalidation on commit; never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_drive_about",
+      "title": "Drive Account Capabilities",
+      "service": "drive",
+      "source_line": 1210,
+      "summary": "Read the current account's Drive identity, storage quota and supported formats.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_changes",
+      "title": "Read Drive Changes",
+      "service": "drive",
+      "source_line": 1246,
+      "summary": "Poll Drive changes using a cursor from changes_start or a previous page.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 100
+        },
+        {
+          "name": "drive_id",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "include_removed",
+          "type": "bool",
+          "required": false,
+          "default": true
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_changes_start",
+      "title": "Get Drive Changes Cursor",
+      "service": "drive",
+      "source_line": 1235,
+      "summary": "Fetch the start-page token for subsequent Drive change polling.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "drive_id",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_comment_create",
+      "title": "Comment on Drive File (staged)",
+      "service": "drive",
+      "source_line": 1506,
+      "summary": "STAGE an unanchored Drive comment. Google Docs UI displays it in All Comments.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "content",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_comment_reply",
+      "title": "Reply to Drive Comment (staged)",
+      "service": "drive",
+      "source_line": 1534,
+      "summary": "STAGE an unanchored reply to an existing Drive comment.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "comment_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "content",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "add_comment_reply",
+            "endpoints": [
+              "/mcp/v1"
+            ]
+          }
+        ],
+        "notes": "Staged write; commit targets hosted /mcp/v1 when supported and never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_drive_comments",
+      "title": "List Drive File Comments",
+      "service": "drive",
+      "source_line": 1290,
+      "summary": "List Drive comments. Unanchored comments may appear differently in Docs UI.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 100
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "include_deleted",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_copy",
+      "title": "Copy Drive File (staged)",
+      "service": "drive",
+      "source_line": 2973,
+      "summary": "STAGE a copy; validate source, optional destination and timestamp metadata.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "rfc3339_timestamps",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "parent_folder_id",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "created_time",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "modified_time",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "copy_file",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write with v2.6 destination checks, snapshot revalidation, and optional RFC 3339 timestamps; local REST preferred when v2.6 hardening parameters are used."
+      }
+    },
+    {
+      "name": "google_drive_create_file",
+      "title": "Create Drive File (staged)",
+      "service": "drive",
+      "source_line": 3226,
+      "summary": "STAGE a UTF-8 file (5MB max), optionally preserving explicit timestamps.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "rfc3339_timestamps",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "name",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "text_content",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "mime_type",
+          "type": "str",
+          "required": false,
+          "default": "text/plain"
+        },
+        {
+          "name": "parent_folder_id",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "created_time",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "modified_time",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "create_file",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged inline UTF-8 file creation with v2.6 parent validation and optional RFC 3339 timestamps; hosted create_file overlaps standard creation without duplicate alias."
+      }
+    },
+    {
+      "name": "google_drive_create_folder",
+      "title": "Create Drive Folder (staged)",
+      "service": "drive",
+      "source_line": 1111,
+      "summary": "STAGE folder creation; validate the parent at stage and again at commit.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "name",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "parent_folder_id",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_download",
+      "title": "Download Drive File",
+      "service": "drive",
+      "source_line": 969,
+      "summary": "Download/export a Drive file to an ID-prefixed local path.",
+      "mutability": "local_write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "local_file_write",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "collision_safe_download",
+          "sha256_checksum"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "export_mime",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "local_rest_preferred_for_local_contract",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "download_file_content",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Local REST preferred to preserve v2.6 collision-safe ID-prefixed local file publication and atomic writes; hosted equivalent recorded to prevent duplicate alias."
+      }
+    },
+    {
+      "name": "google_drive_file_labels",
+      "title": "List Drive File Labels",
+      "service": "drive",
+      "source_line": 1309,
+      "summary": "List labels already applied to a file. No separate Drive Labels scope required.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 100
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_get",
+      "title": "Get Drive File Metadata",
+      "service": "drive",
+      "source_line": 897,
+      "summary": "Return Drive file metadata; full=True requests all fields explicitly.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "get_file_metadata",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; routes to local REST when full=True requests expanded Drive v3 metadata fields."
+      }
+    },
+    {
+      "name": "google_drive_label_modify",
+      "title": "Modify Drive File Label (staged)",
+      "service": "drive",
+      "source_line": 1823,
+      "summary": "STAGE applying/removing a Drive label or changing its typed field values.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "label_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "remove_label",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "field_modifications_json",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_metadata_update",
+      "title": "Edit Drive File Metadata (staged)",
+      "service": "drive",
+      "source_line": 1434,
+      "summary": "STAGE description, starred flag, public or app-private file properties.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "str",
+          "required": false,
+          "default": "__unchanged__"
+        },
+        {
+          "name": "starred",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "properties_json",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "app_properties_json",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_permission_remove",
+      "title": "Remove Drive Permission (staged)",
+      "service": "drive",
+      "source_line": 1391,
+      "summary": "STAGE revocation of a direct, non-owner permission after explicit approval.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "permission_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "removal_acknowledged",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_permissions",
+      "title": "List Drive Permissions",
+      "service": "drive",
+      "source_line": 2839,
+      "summary": "Audit Drive permissions, including discovery, expiration and inherited roles.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "get_file_permissions",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary for standard permission listing; local REST fallback preserves v2.6 discovery, expiration, and inherited permission audit fields."
+      }
+    },
+    {
+      "name": "google_drive_read_content",
+      "title": "Read Drive File Content",
+      "service": "drive",
+      "source_line": 3180,
+      "summary": "Read a Drive file as inline text (read-only, no local download). Google Docs",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_chars",
+          "type": "int",
+          "required": false,
+          "default": 30000
+        },
+        {
+          "name": "start_char",
+          "type": "int",
+          "required": false,
+          "default": 0
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "read_file_content",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; local REST preserves UTF-8 windowing and Google export formatting fallback."
+      }
+    },
+    {
+      "name": "google_drive_recent",
+      "title": "List Recent Drive Files",
+      "service": "drive",
+      "source_line": 3157,
+      "summary": "Recent Drive files; optionally restrict results to one shared drive.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 10
+        },
+        {
+          "name": "order",
+          "type": "str",
+          "required": false,
+          "default": "recency"
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "drive_id",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "list_recent_files",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; falls back to local REST when drive_id shared-drive restriction is supplied."
+      }
+    },
+    {
+      "name": "google_drive_replace_content",
+      "title": "Replace Drive Binary Content (staged)",
+      "service": "drive",
+      "source_line": 1577,
+      "summary": "STAGE replacing a Drive binary file's bytes while preserving its file ID.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "private_snapshot",
+          "sha256_checksum",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "local_path",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "replace_acknowledged",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "keep_revision_forever",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "upload_file_revision",
+            "endpoints": [
+              "/mcp/v1"
+            ]
+          }
+        ],
+        "notes": "Local REST required to preserve v2.6 private snapshots, SHA-256 upload checksum verification, and ambiguous-response reconciliation."
+      }
+    },
+    {
+      "name": "google_drive_restore",
+      "title": "Restore Drive File from Trash (staged)",
+      "service": "drive",
+      "source_line": 1322,
+      "summary": "STAGE restoration of a trashed file. Requires Drive's canUntrash capability.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_revision_download",
+      "title": "Download Drive Binary Revision",
+      "service": "drive",
+      "source_line": 1704,
+      "summary": "Download a pinned historical binary revision into a new local file.",
+      "mutability": "local_write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "local_file_write",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "collision_safe_download"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "revision_id",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_revision_pin",
+      "title": "Pin Drive Binary Revision (staged)",
+      "service": "drive",
+      "source_line": 1645,
+      "summary": "STAGE permanent Keep Forever retention of a binary revision.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "revision_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "keep_forever_acknowledged",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_revisions",
+      "title": "List Drive File Revisions",
+      "service": "drive",
+      "source_line": 1272,
+      "summary": "List Drive revisions. Editor revision history may be more complete in the UI.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 100
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "list_file_revisions",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_drive_search",
+      "title": "Search Drive",
+      "service": "drive",
+      "source_line": 876,
+      "summary": "Search Drive, optionally limiting results to one shared drive via drive_id.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "query",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 10
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "drive_id",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "search_files",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary for standard search; falls back to local REST when raw Drive v3 query syntax or explicit drive_id scoping is required."
+      }
+    },
+    {
+      "name": "google_drive_share",
+      "title": "Share Drive File (staged)",
+      "service": "drive",
+      "source_line": 1134,
+      "summary": "STAGE sharing. Public link sharing requires an explicit acknowledgement.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "explicit_public_link_ack",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "email",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "role",
+          "type": "str",
+          "required": false,
+          "default": "reader"
+        },
+        {
+          "name": "anyone_with_link_acknowledged",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "share_file",
+            "endpoints": [
+              "/mcp/v1"
+            ]
+          }
+        ],
+        "notes": "Staged write enforcing explicit anyone_with_link_acknowledged guard and permission snapshot revalidation on commit."
+      }
+    },
+    {
+      "name": "google_drive_shared_drives",
+      "title": "List Shared Drives",
+      "service": "drive",
+      "source_line": 1219,
+      "summary": "List shared drives accessible to the current account, with cursor pagination.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 100
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "list_shared_drives",
+            "endpoints": [
+              "/mcp/v1"
+            ]
+          }
+        ],
+        "notes": "Hosted /mcp/v1 primary; auto-fallback to local REST on /mcp/v1self or transport failure."
+      }
+    },
+    {
+      "name": "google_drive_shortcut",
+      "title": "Create Drive Shortcut (staged)",
+      "service": "drive",
+      "source_line": 1353,
+      "summary": "STAGE creation of a shortcut pointing to a readable Drive file or folder.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "target_file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "parent_folder_id",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_drive_trash",
+      "title": "Trash Drive File (staged)",
+      "service": "drive",
+      "source_line": 1181,
+      "summary": "STAGE moving a file to trash; refuse if its version changed before commit.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "trash_file",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write with version revalidation before commit; never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_drive_update",
+      "title": "Update Drive File (staged)",
+      "service": "drive",
+      "source_line": 3015,
+      "summary": "STAGE rename, move, or modification timestamp update; revalidate version.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "rfc3339_timestamps",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "file_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "add_parents",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "remove_parents",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "modified_time",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "drive",
+            "tool": "update_file",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged rename/move/modified_time update with version snapshot revalidation; local REST preferred for v2.6 timestamp verification."
+      }
+    },
+    {
+      "name": "google_drive_upload",
+      "title": "Upload to Drive (staged)",
+      "service": "drive",
+      "source_line": 1050,
+      "summary": "STAGE a resumable upload. Optional RFC 3339 timestamps require an offset.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "private_snapshot",
+          "rfc3339_timestamps",
+          "sha256_checksum",
+          "single_attempt_drive_commit",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "local_path",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "parent_folder_id",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "created_time",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "modified_time",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_docs_append",
+      "title": "Append to Doc (staged)",
+      "service": "docs",
+      "source_line": 1958,
+      "summary": "STAGED write: append text to the end of an existing Google Doc.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "docs:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "document_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "text",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_docs_create",
+      "title": "Create Doc (staged)",
+      "service": "docs",
+      "source_line": 1937,
+      "summary": "STAGED write: create a new Google Doc, optionally seeded with body text.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "docs:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "title",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "body",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_docs_read",
+      "title": "Read Doc",
+      "service": "docs",
+      "source_line": 1911,
+      "summary": "Read a Google Doc: title, revisionId, and the extracted text (all tabs, paragraphs,",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "docs:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "document_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_chars",
+          "type": "int",
+          "required": false,
+          "default": 30000
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "docs",
+            "tool": "read_doc",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; daemon preserves structured all-tabs text extraction and revisionId output parity."
+      }
+    },
+    {
+      "name": "google_docs_update",
+      "title": "Update Doc (staged)",
+      "service": "docs",
+      "source_line": 3773,
+      "summary": "STAGED write: apply up to 50 structural edits to a Google Doc in one batch",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "docs:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "document_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "requests",
+          "type": "list",
+          "required": true
+        },
+        {
+          "name": "destructive_acknowledged",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "docs",
+            "tool": "update_doc",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged batch update with revisionId revalidation; local REST supports arbitrary Docs batchUpdate request types not exposed by hosted update_doc."
+      }
+    },
+    {
+      "name": "google_forms_get",
+      "title": "Get Form",
+      "service": "forms",
+      "source_line": 2024,
+      "summary": "Get a form's resource: info (title, description), settings",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "forms:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "form_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_forms_list",
+      "title": "List Forms",
+      "service": "forms",
+      "source_line": 2000,
+      "summary": "List Google Forms in Drive. Returns an envelope {items, next_page_token, has_more,",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "drive:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 20
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_forms_responses",
+      "title": "Read Form Responses",
+      "service": "forms",
+      "source_line": 2054,
+      "summary": "Read submitted responses of a Google Form. Returns an envelope {items,",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "forms:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "form_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 50
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "filter_",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_gmail_attachment_download",
+      "title": "Download Gmail Attachment",
+      "service": "gmail",
+      "source_line": 2762,
+      "summary": "Download a Gmail attachment to the local download dir (mirrors drive_download).",
+      "mutability": "local_write",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "local_file_write",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "gmail:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "message_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "attachment_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "filename",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_gmail_get",
+      "title": "Get Gmail Message",
+      "service": "gmail",
+      "source_line": 2196,
+      "summary": "Read one Gmail message: ALL headers, labels, snippet, internalDate, sizeEstimate,",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "gmail:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "message_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_body_chars",
+          "type": "int",
+          "required": false,
+          "default": 8000
+        },
+        {
+          "name": "start_char",
+          "type": "int",
+          "required": false,
+          "default": 0
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "gmail",
+            "tool": "get_message",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; local REST fallback preserves budgeted plain/HTML body extraction when requested."
+      }
+    },
+    {
+      "name": "google_gmail_labels_list",
+      "title": "List Gmail Labels",
+      "service": "gmail",
+      "source_line": 3084,
+      "summary": "List Gmail labels (id, name, type). Label IDs are the input to",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "gmail:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "gmail",
+            "tool": "list_labels",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_gmail_modify_labels",
+      "title": "Modify Gmail Labels (staged)",
+      "service": "gmail",
+      "source_line": 3094,
+      "summary": "STAGED write: add/remove Gmail labels on one message (comma-separated label IDs,",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "gmail:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "message_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "add_label_ids",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "remove_label_ids",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "gmail",
+            "tool": "update_message_labels",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          },
+          {
+            "product": "gmail",
+            "tool": "label_message",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          },
+          {
+            "product": "gmail",
+            "tool": "unlabel_message",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Canonical message label mutator covering hosted update_message_labels plus single-direction label_message/unlabel_message subsets; preserves staged revalidation."
+      }
+    },
+    {
+      "name": "google_gmail_search",
+      "title": "Search Gmail",
+      "service": "gmail",
+      "source_line": 2135,
+      "summary": "Search Gmail (read-only). query = Gmail search syntax, e.g. 'is:unread' or 'from:x newer_than:1d'.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "gmail:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "query",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 10
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_gmail_search_threads",
+      "title": "Search Gmail Threads",
+      "service": "gmail",
+      "source_line": 3137,
+      "summary": "Search Gmail at thread level (read-only). query = Gmail search syntax;",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "gmail:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "query",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "label_ids",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 10
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "gmail",
+            "tool": "search_threads",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_gmail_send",
+      "title": "Send Gmail (staged)",
+      "service": "gmail",
+      "source_line": 2885,
+      "summary": "STAGED write: send an email via Gmail (plain text). to/cc/bcc are",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "gmail:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "to",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "subject",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "body",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "cc",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "bcc",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "gmail",
+            "tool": "send_message",
+            "endpoints": [
+              "/mcp/v1"
+            ]
+          }
+        ],
+        "notes": "Preserves local stage/review/commit flow; commit targets hosted /mcp/v1 when supported and never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_gmail_thread_get",
+      "title": "Get Gmail Thread",
+      "service": "gmail",
+      "source_line": 2747,
+      "summary": "Get a Gmail thread summary in one call (id + per-message metadata: From/Subject/Date",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "gmail:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "thread_id",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "gmail",
+            "tool": "get_thread",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; daemon shapes compact thread summary parity for legacy callers."
+      }
+    },
+    {
+      "name": "google_calendar_create",
+      "title": "Create Calendar Event (staged)",
+      "service": "calendar",
+      "source_line": 2278,
+      "summary": "STAGED write: create a calendar event. start/end = ISO 8601 WITH timezone",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "calendar:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "summary",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "start",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "end",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "location",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "attendees",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "calendar_id",
+          "type": "str",
+          "required": false,
+          "default": "primary"
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "calendar",
+            "tool": "create_event",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write; commit targets hosted create_event when supported and never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_calendar_delete",
+      "title": "Delete Calendar Event (staged)",
+      "service": "calendar",
+      "source_line": 2319,
+      "summary": "STAGED write: delete a calendar event by ID. calendar_id defaults to 'primary'.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "calendar:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "event_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "calendar_id",
+          "type": "str",
+          "required": false,
+          "default": "primary"
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "calendar",
+            "tool": "delete_event",
+            "endpoints": [
+              "/mcp/v1"
+            ]
+          }
+        ],
+        "notes": "Staged write with event revalidation; commit targets hosted /mcp/v1 when supported and never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_calendar_freebusy",
+      "title": "Query Free/Busy",
+      "service": "calendar",
+      "source_line": 2860,
+      "summary": "Query free/busy windows (e.g. 'when is X free?'). time_min/max ISO 8601.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "calendar:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "time_min",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "time_max",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "calendar_ids",
+          "type": "list | None",
+          "required": false,
+          "default": null
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_calendar_get",
+      "title": "Get Calendar Event",
+      "service": "calendar",
+      "source_line": 2270,
+      "summary": "Get one calendar event by ID. Returns the FULL event resource",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "calendar:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "event_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "calendar_id",
+          "type": "str",
+          "required": false,
+          "default": "primary"
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "calendar",
+            "tool": "get_event",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_calendar_list",
+      "title": "List Calendar Events",
+      "service": "calendar",
+      "source_line": 2231,
+      "summary": "List calendar events. start/end = ISO 8601 (e.g. '2026-08-11T00:00:00Z'); empty start = now, empty end = +7 days.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "calendar:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "start",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "end",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 25
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "q",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "time_zone",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "calendar_id",
+          "type": "str",
+          "required": false,
+          "default": "primary"
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "calendar",
+            "tool": "list_events",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_calendar_list_calendars",
+      "title": "List Calendars",
+      "service": "calendar",
+      "source_line": 3318,
+      "summary": "List the calendars in the user's calendar list (id, summary, accessRole...).",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "calendar:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 50
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "calendar",
+            "tool": "list_calendars",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_calendar_patch",
+      "title": "Patch Calendar Event (staged)",
+      "service": "calendar",
+      "source_line": 2920,
+      "summary": "STAGED write: reschedule or edit an event (only the given fields change).",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "calendar:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "event_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "summary",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "start",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "end",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "description",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "location",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "attendees",
+          "type": "str",
+          "required": false,
+          "default": "__unchanged__"
+        },
+        {
+          "name": "visibility",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "calendar_id",
+          "type": "str",
+          "required": false,
+          "default": "primary"
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "calendar",
+            "tool": "update_event",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write with event revalidation; never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_calendar_respond",
+      "title": "Respond to Event (staged)",
+      "service": "calendar",
+      "source_line": 3350,
+      "summary": "STAGED write: set your RSVP on an event (accepted, tentative, or declined).",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "calendar:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "event_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "response",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "calendar_id",
+          "type": "str",
+          "required": false,
+          "default": "primary"
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "calendar",
+            "tool": "respond_to_event",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write with event revalidation; never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_calendar_search_events",
+      "title": "Search Calendar Events",
+      "service": "calendar",
+      "source_line": 3332,
+      "summary": "Free-text search of calendar events (summary/description/location/attendees).",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "calendar:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "q",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "start",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "end",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "calendar_id",
+          "type": "str",
+          "required": false,
+          "default": "primary"
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 25
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "calendar",
+            "tool": "search_events",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_calendar_suggest_time",
+      "title": "Suggest Meeting Time",
+      "service": "calendar",
+      "source_line": 3392,
+      "summary": "Suggest free slots (read-only compute over freebusy). time_min/max ISO 8601,",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "calendar:v3"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "time_min",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "time_max",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "duration_minutes",
+          "type": "int",
+          "required": true
+        },
+        {
+          "name": "calendar_ids",
+          "type": "list | None",
+          "required": false,
+          "default": null
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "calendar",
+            "tool": "suggest_time",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; falls back to local freebusy slot computation on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_people_contacts",
+      "title": "List Contacts",
+      "service": "people",
+      "source_line": 2354,
+      "summary": "List the user's Google contacts. Returns an envelope {items, next_page_token,",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "people:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 50
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_people_get",
+      "title": "Get Contact",
+      "service": "people",
+      "source_line": 2806,
+      "summary": "Get one contact by resourceName (e.g. 'people/c123'). Returns the full person resource.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "people:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "resource_name",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_people_profile",
+      "title": "Get My Profile",
+      "service": "people",
+      "source_line": 3521,
+      "summary": "Get your own Google profile (names, email addresses, photos). Read-only.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "people:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "people",
+            "tool": "get_user_profile",
+            "endpoints": [
+              "/mcp/v1"
+            ]
+          }
+        ],
+        "notes": "Hosted People /mcp/v1 primary (no /mcp/v1self endpoint); auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_people_search",
+      "title": "Search Contacts",
+      "service": "people",
+      "source_line": 2777,
+      "summary": "Search contacts by name/email/org substring (filters the connections list",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "people:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "query",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 10
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_people_search_contacts",
+      "title": "Search Contacts (server-side)",
+      "service": "people",
+      "source_line": 3536,
+      "summary": "Server-side contact search (read-only, prefix match on names, emails, phones,",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "people:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "query",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 10
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "people",
+            "tool": "search_contacts",
+            "endpoints": [
+              "/mcp/v1"
+            ]
+          }
+        ],
+        "notes": "Hosted People /mcp/v1 primary (no /mcp/v1self endpoint); auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_slides_create",
+      "title": "Create Slides (staged)",
+      "service": "slides",
+      "source_line": 2467,
+      "summary": "STAGED write: create a new Google Slides presentation with the given title.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "slides:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "title",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_slides_get",
+      "title": "Get Presentation",
+      "service": "slides",
+      "source_line": 2409,
+      "summary": "Read a Google Slides presentation: title, revision, slide count, and per-slide detail —",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "slides:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "presentation_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "max_text_chars",
+          "type": "int",
+          "required": false,
+          "default": 20000
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "slides",
+            "tool": "read_presentation",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; daemon preserves per-slide text, speaker notes, and element inventory formatting."
+      }
+    },
+    {
+      "name": "google_slides_update",
+      "title": "Update Presentation (staged)",
+      "service": "slides",
+      "source_line": 3862,
+      "summary": "STAGED write: apply up to 50 structural edits to Google Slides in one batch",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "slides:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "presentation_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "requests",
+          "type": "list",
+          "required": true
+        },
+        {
+          "name": "destructive_acknowledged",
+          "type": "bool",
+          "required": false,
+          "default": false
+        },
+        {
+          "name": "deck_wide_acknowledged",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "partial_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "slides",
+            "tool": "update_presentation",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged batch update with revisionId revalidation; local REST covers legacy batchUpdate request shapes not exposed by hosted update_presentation."
+      }
+    },
+    {
+      "name": "google_tasks_create",
+      "title": "Create Task (staged)",
+      "service": "tasks",
+      "source_line": 2530,
+      "summary": "STAGED write: create a task (title, optional notes, optional due). tasklist_id = '@default'",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "tasks:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "tasklist_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "title",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "notes",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "due",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "tasks",
+            "tool": "create_task",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write; commit targets hosted create_task when supported and never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_tasks_delete",
+      "title": "Delete Task (staged)",
+      "service": "tasks",
+      "source_line": 2592,
+      "summary": "STAGED write: delete a task permanently. Returns a preview (the task being deleted)",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "tasks:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "tasklist_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "task_id",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "tasks",
+            "tool": "delete_task",
+            "endpoints": [
+              "/mcp/v1"
+            ]
+          }
+        ],
+        "notes": "Staged write with task revalidation; commit targets hosted /mcp/v1 when supported and never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_tasks_get",
+      "title": "Get Task",
+      "service": "tasks",
+      "source_line": 2815,
+      "summary": "Get one task by ID. Returns the full task resource (title, notes, due, status, etag...).",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "tasks:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "tasklist_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "task_id",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "tasks",
+            "tool": "get_task",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_tasks_list",
+      "title": "List Tasks",
+      "service": "tasks",
+      "source_line": 2500,
+      "summary": "List tasks in a task list. tasklist_id = '@default' for the default list.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "tasks:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "tasklist_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 50
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "show_completed",
+          "type": "bool | None",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "show_deleted",
+          "type": "bool | None",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "show_hidden",
+          "type": "bool | None",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "due_min",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "due_max",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "tasks",
+            "tool": "list_tasks",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_tasks_lists",
+      "title": "List Task Lists",
+      "service": "tasks",
+      "source_line": 2487,
+      "summary": "List the user's task lists. Returns an envelope {items, next_page_token, has_more,",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "tasks:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "tasks",
+            "tool": "list_task_lists",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_tasks_update",
+      "title": "Update Task (staged)",
+      "service": "tasks",
+      "source_line": 2552,
+      "summary": "STAGED write: update a task (status, and optionally title/notes/due).",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": true,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "tasks:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "tasklist_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "task_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "status",
+          "type": "str",
+          "required": false,
+          "default": "completed"
+        },
+        {
+          "name": "title",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "notes",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "due",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "tasks",
+            "tool": "update_task",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write with task revalidation; never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_chat_mark_read",
+      "title": "Mark Chat Read (staged)",
+      "service": "chat",
+      "source_line": 3465,
+      "summary": "STAGED write: mark a Chat space as read up to now (clears your unread badge).",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "chat:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "space_name",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "chat",
+            "tool": "mark_as_read",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write; commit targets hosted mark_as_read when supported and never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_chat_mark_unread",
+      "title": "Mark Chat Unread (staged)",
+      "service": "chat",
+      "source_line": 3487,
+      "summary": "STAGED write: mark a Chat space as unread (restores your unread badge from the",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "chat:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "space_name",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "chat",
+            "tool": "mark_as_unread",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Staged write; commit targets hosted mark_as_unread when supported and never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_chat_members",
+      "title": "List Chat Members",
+      "service": "chat",
+      "source_line": 2846,
+      "summary": "List members of a Chat space (who is in the room before posting).",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "chat:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "space_name",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 50
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "chat",
+            "tool": "list_memberships",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_chat_messages",
+      "title": "List Chat Messages",
+      "service": "chat",
+      "source_line": 2639,
+      "summary": "List recent messages in a Chat space. space_name like 'spaces/AAAA...'.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "chat:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "space_name",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 50
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "filter_",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "order_by",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "chat",
+            "tool": "list_messages",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_chat_search_conversations",
+      "title": "Search Chat Conversations",
+      "service": "chat",
+      "source_line": 3434,
+      "summary": "Search the Chat spaces you belong to by name (read-only). query matches space",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "chat:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "query",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 20
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "chat",
+            "tool": "search_conversations",
+            "endpoints": [
+              "/mcp/v1",
+              "/mcp/v1self"
+            ]
+          }
+        ],
+        "notes": "Hosted primary; auto-fallback to local REST space-list filtering on unsupported/transport error."
+      }
+    },
+    {
+      "name": "google_chat_send",
+      "title": "Send Chat Message (staged)",
+      "service": "chat",
+      "source_line": 2664,
+      "summary": "STAGED write: send a message to a Chat space the user is in. space_name like 'spaces/AAAA...'.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": true,
+        "safety_invariants": [
+          "commit_revalidation",
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "chat:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "space_name",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "text",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "thread_key",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "thread_name",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ],
+      "routing": {
+        "preferred_backend": "hosted_mcp",
+        "fallback_backend": "local_rest",
+        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
+        "overlap_status": "exact_overlap",
+        "hosted_equivalents": [
+          {
+            "product": "chat",
+            "tool": "send_message",
+            "endpoints": [
+              "/mcp/v1"
+            ]
+          }
+        ],
+        "notes": "Staged write with space revalidation; commit targets hosted /mcp/v1 when supported and never auto-fails over after uncertain write responses."
+      }
+    },
+    {
+      "name": "google_chat_spaces",
+      "title": "List Chat Spaces",
+      "service": "chat",
+      "source_line": 2622,
+      "summary": "List Google Chat spaces the user belongs to. Returns an envelope {items,",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "chat:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "max_results",
+          "type": "int",
+          "required": false,
+          "default": 50
+        },
+        {
+          "name": "page_token",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "full",
+          "type": "bool",
+          "required": false,
+          "default": false
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_meet_create_space",
+      "title": "Create Meet Space (staged)",
+      "service": "meet",
+      "source_line": 2713,
+      "summary": "STAGED write: create a new Google Meet video conference space.",
+      "mutability": "write",
+      "annotations": {
+        "read_only": false,
+        "destructive": false,
+        "idempotent": false,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "staged_write",
+        "calls_stage": true,
+        "has_revalidate": false,
+        "safety_invariants": [
+          "stage_preview_before_commit"
+        ]
+      },
+      "local_rest_services": [
+        "meet:v2"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "config",
+          "type": "dict | None",
+          "required": false,
+          "default": null
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_meet_get_space",
+      "title": "Get Meet Space",
+      "service": "meet",
+      "source_line": 2737,
+      "summary": "Get details for a Meet space. space_name like 'spaces/ABC-XYZ123'.",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "meet:v2"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "space_name",
+          "type": "str",
+          "required": true
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    },
+    {
+      "name": "google_universal_search",
+      "title": "Universal Search",
+      "service": "universal",
+      "source_line": 3551,
+      "summary": "Fan one query out across Gmail, Drive, Calendar, and Contacts in a single call",
+      "mutability": "read",
+      "annotations": {
+        "read_only": true,
+        "destructive": false,
+        "idempotent": true,
+        "open_world": true
+      },
+      "staged_write": {
+        "mode": "direct_read",
+        "calls_stage": false,
+        "has_revalidate": false,
+        "safety_invariants": []
+      },
+      "local_rest_services": [
+        "calendar:v3",
+        "chat:v1",
+        "drive:v3",
+        "gmail:v1",
+        "people:v1"
+      ],
+      "return_type": "dict",
+      "parameters": [
+        {
+          "name": "query",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "sources",
+          "type": "list | None",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "max_per_source",
+          "type": "int",
+          "required": false,
+          "default": 5
+        }
+      ],
+      "routing": {
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "none_local_rest_only",
+        "overlap_status": "local_only",
+        "hosted_equivalents": [],
+        "notes": "No GA hosted Google Workspace MCP equivalent; served via local REST."
+      }
+    }
+  ],
+  "legacy_prompts": [
+    {
+      "name": "find_anything",
+      "source_line": 3666,
+      "summary": "Fan one query out across Gmail, Drive, Calendar, and Contacts, then merge hits.",
+      "return_type": "str",
+      "parameters": [
+        {
+          "name": "query",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "surfaces",
+          "type": "str",
+          "required": false,
+          "default": "all"
+        }
+      ]
+    },
+    {
+      "name": "prep_meeting_brief",
+      "source_line": 3642,
+      "summary": "Build a brief for one meeting: attendees, context threads, related files.",
+      "return_type": "str",
+      "parameters": [
+        {
+          "name": "event_id",
+          "type": "str",
+          "required": false,
+          "default": ""
+        },
+        {
+          "name": "query",
+          "type": "str",
+          "required": false,
+          "default": ""
+        }
+      ]
+    },
+    {
+      "name": "summarize_thread",
+      "source_line": 3655,
+      "summary": "Summarize one Gmail thread with decisions and open questions.",
+      "return_type": "str",
+      "parameters": [
+        {
+          "name": "thread_id",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "detail",
+          "type": "str",
+          "required": false,
+          "default": "short"
+        }
+      ]
+    },
+    {
+      "name": "triage_inbox",
+      "source_line": 3628,
+      "summary": "Rank unread mail into act/waiting/fyi with draft next actions.",
+      "return_type": "str",
+      "parameters": [
+        {
+          "name": "time_window",
+          "type": "str",
+          "required": true
+        },
+        {
+          "name": "max_items",
+          "type": "int",
+          "required": false,
+          "default": 25
+        }
+      ]
+    }
+  ]
+}
