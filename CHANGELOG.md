@@ -4,7 +4,7 @@
 
 - No unreleased changes.
 
-## v3.0.1 (2026-12-19) - Go security baseline and post-port hardening
+## v3.0.1 (unreleased) - Go security baseline and post-port hardening
 
 - Restored Sheets safety defaults and acknowledgement gates, hardened malformed
   input handling, restored Google-native Drive exports, and normalized hosted

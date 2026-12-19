@@ -1054,10 +1054,10 @@
         }
       ],
       "routing": {
-        "preferred_backend": "hosted_mcp",
-        "fallback_backend": "local_rest",
-        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
-        "overlap_status": "exact_overlap",
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_preferred_for_local_contract",
+        "overlap_status": "partial_overlap",
         "hosted_equivalents": [
           {
             "product": "sheets",
@@ -1068,7 +1068,7 @@
             ]
           }
         ],
-        "notes": "Staged write; commit targets hosted append_values when supported and never auto-fails over after uncertain write responses."
+        "notes": "Local REST preferred to preserve RAW writes, insert options, and overwrite acknowledgement. Hosted equivalent recorded to prevent duplicate alias."
       }
     },
     {
@@ -1463,10 +1463,10 @@
         }
       ],
       "routing": {
-        "preferred_backend": "hosted_mcp",
-        "fallback_backend": "local_rest",
-        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
-        "overlap_status": "exact_overlap",
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_preferred_for_local_contract",
+        "overlap_status": "partial_overlap",
         "hosted_equivalents": [
           {
             "product": "sheets",
@@ -1477,7 +1477,7 @@
             ]
           }
         ],
-        "notes": "Staged write with live-cell revalidation on commit; never auto-fails over after uncertain write responses."
+        "notes": "Local REST preferred to preserve RAW writes, formula protection, and overwrite safety. Hosted equivalent recorded to prevent duplicate alias."
       }
     },
     {
@@ -2430,10 +2430,10 @@
         }
       ],
       "routing": {
-        "preferred_backend": "hosted_mcp",
-        "fallback_backend": "local_rest",
-        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
-        "overlap_status": "exact_overlap",
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "local_rest_preferred_for_local_contract",
+        "overlap_status": "partial_overlap",
         "hosted_equivalents": [
           {
             "product": "drive",
@@ -2444,7 +2444,7 @@
             ]
           }
         ],
-        "notes": "Hosted primary; local REST preserves UTF-8 windowing and Google export formatting fallback."
+        "notes": "Local REST preferred to preserve UTF-8 windowing and Google export formatting. Hosted equivalent recorded to prevent duplicate alias."
       }
     },
     {
@@ -3390,9 +3390,9 @@
         }
       ],
       "routing": {
-        "preferred_backend": "hosted_mcp",
-        "fallback_backend": "local_rest",
-        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "local_rest_preferred_for_local_contract",
         "overlap_status": "partial_overlap",
         "hosted_equivalents": [
           {
@@ -3404,7 +3404,7 @@
             ]
           }
         ],
-        "notes": "Hosted primary; daemon preserves structured all-tabs text extraction and revisionId output parity."
+        "notes": "Local REST preferred to preserve structured all-tabs text extraction and revisionId output parity. Hosted equivalent recorded to prevent duplicate alias."
       }
     },
     {

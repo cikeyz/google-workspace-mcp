@@ -24,7 +24,7 @@ This manifest makes no claim of live hosted MCP runtime access. The Go runtime c
 
 The Go server currently registers all `90` legacy tools, all `4` prompts, and the `45` user-level hosted-only capability names from this manifest. Hosted-only tools use the documented upstream name and a static fallback schema. Set `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY=true` to refresh those schemas from live hosted `tools/list` responses when available.
 
-Read-only legacy calls use hosted MCP first when a configured equivalent exists. The local REST dispatcher handles hosted gaps and retries read-only transport failures before falling back. Quota fallback remains disabled unless `GOOGLE_WORKSPACE_MCP_QUOTA_REST_FALLBACK=true` is set. Every legacy mutation is staged, and all `38` legacy writes now have concrete local REST apply handlers. Drive uploads and replacements use resumable sessions with bounded retries and checksum verification. Failed commits remain staged for inspection or cancellation, and staged targets are revalidated when a supported snapshot is available.
+Read-only legacy calls use hosted MCP first when a configured equivalent exists, except for local-contract tools whose slicing, export, or safety semantics require local REST. The local REST dispatcher handles hosted gaps and retries read-only transport failures before falling back. Quota fallback remains disabled unless `GOOGLE_WORKSPACE_MCP_QUOTA_REST_FALLBACK=true` is set. Every legacy mutation is staged, and all `38` legacy writes now have concrete local REST apply handlers. Drive uploads and replacements use resumable sessions with bounded retries and checksum verification. Failed commits remain staged for inspection or cancellation, and staged targets are revalidated when a supported snapshot is available.
 
 The Go runtime exposes standalone stdio plus a shared Streamable HTTP daemon and newline-JSON stdio shim. Live hosted OAuth, quota behavior, and Google-side mutation results still require an authenticated canary because this repository does not claim those network checks from offline tests.
 
@@ -35,7 +35,7 @@ The Go runtime exposes standalone stdio plus a shared Streamable HTTP daemon and
 3. **Additive schema extension for partial overlaps:** When a hosted tool adds compatible options, extend the existing canonical tool schema with backward-compatible optional parameters and route internally to hosted MCP or local REST based on supplied parameters.
 4. **Add only genuinely new capabilities:** Mint `google_<product>_<action>` tools only for unique hosted-only capabilities or user-level REST gaps.
 5. **Backend preference and fallback rules:**
-   - Preferred backend: `hosted_mcp` for supported standard capabilities; `local_rest` for hosted gaps, local-file publication (`google_drive_download`, `google_drive_revision_download`, `google_gmail_attachment_download`), and v2.6 Drive hardening contracts (`google_drive_upload`, `google_drive_replace_content`, `google_drive_share`, `google_drive_copy`, `google_drive_update`, `google_drive_create_file`); `local_control` for `google_auth_status` and `google_write_*`.
+   - Preferred backend: `hosted_mcp` for supported standard capabilities; `local_rest` for hosted gaps, local-file publication (`google_drive_download`, `google_drive_revision_download`, `google_gmail_attachment_download`), local-contract tools (`google_sheets_append`, `google_sheets_update`, `google_drive_read_content`, `google_docs_read`), and v2.6 Drive hardening contracts (`google_drive_upload`, `google_drive_replace_content`, `google_drive_share`, `google_drive_copy`, `google_drive_update`, `google_drive_create_file`); `local_control` for `google_auth_status` and `google_write_*`.
    - Automatic read fallback is allowed only for unsupported hosted capabilities, malformed hosted list envelopes, and genuine transport or upstream availability failures (timeouts, DNS/TLS, connection resets, HTTP 502/503/504 after bounded retry).
    - Automatic fallback is forbidden on HTTP 429, HTTP 403 quota/policy errors, HTTP 401 auth errors, HTTP 400 argument errors, elicitation denials, and MCP protocol errors such as `-32020`.
    - Quota-triggered REST fallback requires explicit operator opt-in and stays read-only.
@@ -77,13 +77,13 @@ The Go runtime exposes standalone stdio plus a shared Streamable HTTP daemon and
 | `google_write_cancel` | `write_control` | `control` | `staged_control` | no | `local_control` | - |
 | `google_write_commit` | `write_control` | `control` | `staged_control` | no | `local_control` | - |
 | `google_write_list_staged` | `write_control` | `read` | `staged_control` | no | `local_control` | - |
-| `google_sheets_append` | `sheets` | `write` | `staged_write` | no | `hosted_mcp` | `sheets:append_values` |
+| `google_sheets_append` | `sheets` | `write` | `staged_write` | no | `local_rest` | `sheets:append_values` |
 | `google_sheets_conditional_formats` | `sheets` | `read` | `direct_read` | no | `local_rest` | - |
 | `google_sheets_create` | `sheets` | `write` | `staged_write` | no | `local_rest` | - |
 | `google_sheets_insert_dimension` | `sheets` | `write` | `staged_write` | yes | `hosted_mcp` | `sheets:insert_dimension` |
 | `google_sheets_metadata` | `sheets` | `read` | `direct_read` | no | `hosted_mcp` | `sheets:get_spreadsheet` |
 | `google_sheets_read` | `sheets` | `read` | `direct_read` | no | `hosted_mcp` | `sheets:get_values` |
-| `google_sheets_update` | `sheets` | `write` | `staged_write` | yes | `hosted_mcp` | `sheets:update_values` |
+| `google_sheets_update` | `sheets` | `write` | `staged_write` | yes | `local_rest` | `sheets:update_values` |
 | `google_drive_about` | `drive` | `read` | `direct_read` | no | `local_rest` | - |
 | `google_drive_changes` | `drive` | `read` | `direct_read` | no | `local_rest` | - |
 | `google_drive_changes_start` | `drive` | `read` | `direct_read` | no | `local_rest` | - |
@@ -100,7 +100,7 @@ The Go runtime exposes standalone stdio plus a shared Streamable HTTP daemon and
 | `google_drive_metadata_update` | `drive` | `write` | `staged_write` | yes | `local_rest` | - |
 | `google_drive_permission_remove` | `drive` | `write` | `staged_write` | yes | `local_rest` | - |
 | `google_drive_permissions` | `drive` | `read` | `direct_read` | no | `hosted_mcp` | `drive:get_file_permissions` |
-| `google_drive_read_content` | `drive` | `read` | `direct_read` | no | `hosted_mcp` | `drive:read_file_content` |
+| `google_drive_read_content` | `drive` | `read` | `direct_read` | no | `local_rest` | `drive:read_file_content` |
 | `google_drive_recent` | `drive` | `read` | `direct_read` | no | `hosted_mcp` | `drive:list_recent_files` |
 | `google_drive_replace_content` | `drive` | `write` | `staged_write` | yes | `local_rest` | `drive:upload_file_revision` |
 | `google_drive_restore` | `drive` | `write` | `staged_write` | yes | `local_rest` | - |
@@ -116,7 +116,7 @@ The Go runtime exposes standalone stdio plus a shared Streamable HTTP daemon and
 | `google_drive_upload` | `drive` | `write` | `staged_write` | yes | `local_rest` | - |
 | `google_docs_append` | `docs` | `write` | `staged_write` | yes | `local_rest` | - |
 | `google_docs_create` | `docs` | `write` | `staged_write` | no | `local_rest` | - |
-| `google_docs_read` | `docs` | `read` | `direct_read` | no | `hosted_mcp` | `docs:read_doc` |
+| `google_docs_read` | `docs` | `read` | `direct_read` | no | `local_rest` | `docs:read_doc` |
 | `google_docs_update` | `docs` | `write` | `staged_write` | yes | `hosted_mcp` | `docs:update_doc` |
 | `google_forms_get` | `forms` | `read` | `direct_read` | no | `local_rest` | - |
 | `google_forms_list` | `forms` | `read` | `direct_read` | no | `local_rest` | - |
