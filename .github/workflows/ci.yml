@@ -34,7 +34,16 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: No trailing whitespace
         shell: bash
-        run: test -z "$(git grep -nI -E '[[:blank:]]$' -- .)"
+        run: |
+          if output=$(git grep -nI -E '[[:blank:]]$' -- .); then
+            echo "$output"
+            exit 1
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              exit "$status"
+            fi
+          fi
       - name: No secret patterns
         shell: bash
         run: >

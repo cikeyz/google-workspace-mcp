@@ -153,9 +153,10 @@ func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool)
 		if !onlyLegacyArgs(args, "spreadsheet_id", "sheet_id", "dimension", "start_index", "end_index", "inherit_from_before") {
 			return nil, false
 		}
-		for _, field := range []string{"spreadsheet_id", "sheet_id", "dimension", "start_index", "end_index", "inherit_from_before"} {
+		for _, field := range []string{"spreadsheet_id", "sheet_id", "dimension", "start_index", "end_index"} {
 			copyArg(camelCase(field), field)
 		}
+		result["inheritFromBefore"] = boolArg(args, "inherit_from_before", true)
 	case "google_drive_comment_reply":
 		if !onlyLegacyArgs(args, "file_id", "comment_id", "content") {
 			return nil, false

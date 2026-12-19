@@ -150,6 +150,19 @@ func TestHostedMutationArgsPreservesAndRefusesArguments(t *testing.T) {
 	}
 }
 
+func TestHostedInsertDimensionDefaultsInheritFromBefore(t *testing.T) {
+	args, supported := hostedMutationArgs("google_sheets_insert_dimension", map[string]any{
+		"spreadsheet_id": "sheet-id",
+		"sheet_id":       1,
+		"dimension":      "ROWS",
+		"start_index":    1,
+		"end_index":      2,
+	})
+	if !supported || args["inheritFromBefore"] != true {
+		t.Fatalf("hosted insert dimension arguments = %#v, supported = %v", args, supported)
+	}
+}
+
 func TestHostedSchemaDiscoveryCachesInputSchema(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request map[string]any
@@ -636,7 +649,7 @@ func TestSheetsInsertDimensionDefaultsInheritFromBefore(t *testing.T) {
 	api := googleapi.New(client)
 	api.BaseURL = server.URL
 	if _, err := New(api).Apply(context.Background(), "google_sheets_insert_dimension", map[string]any{
-		"spreadsheet_id": "sheet-1", "sheet_id": 1, "dimension": "ROWS", "start_index": 0, "end_index": 1,
+		"spreadsheet_id": "sheet-1", "sheet_id": 1, "dimension": "ROWS", "start_index": 1, "end_index": 2,
 	}); err != nil {
 		t.Fatal(err)
 	}

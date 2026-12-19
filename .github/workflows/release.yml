@@ -52,7 +52,17 @@ jobs:
         shell: bash
         run: test -z "$(gofmt -l .)"
       - name: Check whitespace
-        run: git diff --check "${RELEASE_TAG}^" "${RELEASE_TAG}"
+        shell: bash
+        run: |
+          if output=$(git grep -nI -E '[[:blank:]]$' -- .); then
+            echo "$output"
+            exit 1
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              exit "$status"
+            fi
+          fi
 
   build:
     needs: verify
