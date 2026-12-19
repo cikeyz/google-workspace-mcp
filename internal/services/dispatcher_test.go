@@ -135,6 +135,31 @@ func TestHostedMutationApplyUsesHostedBackend(t *testing.T) {
 	}
 }
 
+func TestHostedMutationArgsPreservesAndRefusesArguments(t *testing.T) {
+	args, supported := hostedMutationArgs("google_sheets_append", map[string]any{
+		"spreadsheet_id":     "sheet-id",
+		"range_":             "Sheet1!A1",
+		"values":             []any{[]any{"value"}},
+		"value_input_option": "RAW",
+		"insert_data_option": "INSERT_ROWS",
+	})
+	if !supported || args["valueInputOption"] != "RAW" || args["insertDataOption"] != "INSERT_ROWS" {
+		t.Fatalf("hosted sheet arguments = %#v, supported = %v", args, supported)
+	}
+	args, supported = hostedMutationArgs("google_tasks_delete", map[string]any{"tasklist_id": "list-1", "task_id": "task-1"})
+	if !supported || args["taskListId"] != "list-1" || args["taskId"] != "task-1" {
+		t.Fatalf("hosted task arguments = %#v, supported = %v", args, supported)
+	}
+	if _, supported = hostedMutationArgs("google_sheets_update", map[string]any{
+		"spreadsheet_id": "sheet-id",
+		"range_":         "Sheet1!A1",
+		"values":         []any{[]any{"value"}},
+		"unknown":        "must-stay-local",
+	}); supported {
+		t.Fatal("unsupported hosted write argument was silently accepted")
+	}
+}
+
 func TestHostedSchemaDiscoveryCachesInputSchema(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request map[string]any
@@ -281,6 +306,141 @@ func TestHostedReadArgsMapsCalendarWindows(t *testing.T) {
 	}
 	if _, ok := args["start"]; ok {
 		t.Fatalf("legacy start argument leaked: %#v", args)
+	}
+}
+
+func TestSheetsSafetyValidationRestored(t *testing.T) {
+	d := New(nil)
+	formulaArgs := map[string]any{
+		"spreadsheet_id":     "sheet-1",
+		"range_":             "Sheet1!A1",
+		"values":             []any{[]any{"=IMPORTXML(\"https://example.invalid\", \"//a\")"}},
+		"value_input_option": "USER_ENTERED",
+	}
+	if err := d.ValidateMutationArguments("google_sheets_update", formulaArgs); err == nil {
+		t.Fatal("expected formula guard")
+	}
+	formulaArgs["allow_formulas"] = true
+	if err := d.ValidateMutationArguments("google_sheets_update", formulaArgs); err != nil {
+		t.Fatalf("allow_formulas should permit explicit formulas: %v", err)
+	}
+	overwriteArgs := map[string]any{
+		"spreadsheet_id":     "sheet-1",
+		"range_":             "Sheet1!A1",
+		"values":             []any{[]any{"value"}},
+		"insert_data_option": "OVERWRITE",
+	}
+	if err := d.ValidateMutationArguments("google_sheets_append", overwriteArgs); err == nil {
+		t.Fatal("expected overwrite acknowledgement guard")
+	}
+	if err := d.ValidateMutationArguments("google_sheets_append", map[string]any{
+		"spreadsheet_id":         "sheet-1",
+		"range_":                 "Sheet1!A1",
+		"values":                 []any{[]any{"value"}},
+		"insert_data_option":     "OVERWRITE",
+		"overwrite_acknowledged": true,
+	}); err != nil {
+		t.Fatalf("acknowledged overwrite rejected: %v", err)
+	}
+}
+
+func TestDriveReadContentRejectsNegativeStart(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("negative start should be rejected before an HTTP request")
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	_, err := New(api).Call(context.Background(), "google_drive_read_content", map[string]any{"file_id": "file-1", "start_char": -5})
+	if err == nil || !strings.Contains(err.Error(), "start_char") {
+		t.Fatalf("error = %v, want start_char validation", err)
+	}
+}
+
+func TestDriveReadContentExportsGoogleNativeText(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/drive/v3/files/file-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"file-1","name":"Notes","mimeType":"application/vnd.google-apps.document","trashed":false}`))
+		case "/drive/v3/files/file-1/export":
+			if r.URL.Query().Get("mimeType") != "text/plain" {
+				t.Fatalf("export mime = %q", r.URL.Query().Get("mimeType"))
+			}
+			_, _ = w.Write([]byte("hello world"))
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	api := googleapi.New(client)
+	api.BaseURL = server.URL
+	result, err := New(api).Call(context.Background(), "google_drive_read_content", map[string]any{"file_id": "file-1", "max_chars": 5, "start_char": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := result.(map[string]any)
+	if object["text"] != "ello " || object["content"] != "ello " || object["text_truncated"] != true {
+		t.Fatalf("result = %#v", object)
+	}
+}
+
+func TestGmailModifyLabelsUsesAbsoluteServiceURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/gmail/v1/users/me/messages/msg-1/modify" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg-1"}`))
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	api := googleapi.New(client)
+	api.BaseURL = server.URL
+	result, err := New(api).Apply(context.Background(), "google_gmail_modify_labels", map[string]any{
+		"message_id":    "msg-1",
+		"add_label_ids": "STARRED",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["id"] != "msg-1" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestHostedResultNormalizationAcceptsWorkspaceKeys(t *testing.T) {
+	result := normalizeLegacyResult("google_tasks_lists", nil, map[string]any{
+		"taskLists":    []any{map[string]any{"id": "tasks-1"}},
+		"hasMoreItems": true,
+		"provenance":   map[string]any{"backend": "hosted_mcp"},
+	})
+	object := result.(map[string]any)
+	if len(object["items"].([]any)) != 1 || object["has_more"] != true {
+		t.Fatalf("normalized result = %#v", object)
+	}
+}
+
+func TestDocumentAndSlideAcknowledgementsMatchPythonSemantics(t *testing.T) {
+	d := New(nil)
+	if err := d.ValidateMutationArguments("google_docs_update", map[string]any{"requests": []any{map[string]any{"insertText": map[string]any{}}}}); err != nil {
+		t.Fatalf("non-destructive docs update rejected: %v", err)
+	}
+	if err := d.ValidateMutationArguments("google_docs_update", map[string]any{"requests": []any{map[string]any{"deleteContentRange": map[string]any{}}}}); err == nil {
+		t.Fatal("expected destructive Docs acknowledgement")
+	}
+	if err := d.ValidateMutationArguments("google_slides_update", map[string]any{
+		"requests":                 []any{map[string]any{"replaceAllText": map[string]any{"containsText": map[string]any{}, "replaceText": "x", "pageObjectIds": []any{"slide-1"}}}},
+		"destructive_acknowledged": true,
+	}); err != nil {
+		t.Fatalf("scoped Slides replace rejected: %v", err)
+	}
+	if err := d.ValidateMutationArguments("google_slides_update", map[string]any{
+		"requests":                 []any{map[string]any{"replaceAllText": map[string]any{"containsText": map[string]any{}, "replaceText": "x"}}},
+		"destructive_acknowledged": true,
+	}); err == nil {
+		t.Fatal("expected deck-wide acknowledgement")
 	}
 }
 

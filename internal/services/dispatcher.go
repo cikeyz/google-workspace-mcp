@@ -40,6 +40,28 @@ func NewWithHosted(api *googleapi.Client, hosted *HostedRouter) *Dispatcher {
 // rejected operation never occupies the staged-write queue.
 func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any) error {
 	switch name {
+	case "google_sheets_update", "google_sheets_append":
+		valueInputOption := strings.ToUpper(strings.TrimSpace(stringArg(args, "value_input_option", "RAW")))
+		if valueInputOption != "RAW" && valueInputOption != "USER_ENTERED" {
+			return errors.New("value_input_option must be RAW or USER_ENTERED")
+		}
+		if strings.TrimSpace(stringArg(args, "major_dimension", "ROWS")) != "ROWS" {
+			return errors.New("major_dimension must be ROWS")
+		}
+		if name == "google_sheets_append" {
+			insertDataOption := strings.ToUpper(strings.TrimSpace(stringArg(args, "insert_data_option", "INSERT_ROWS")))
+			if insertDataOption != "INSERT_ROWS" && insertDataOption != "OVERWRITE" {
+				return errors.New("insert_data_option must be INSERT_ROWS or OVERWRITE")
+			}
+			if insertDataOption == "OVERWRITE" && !boolArg(args, "overwrite_acknowledged", false) {
+				return errors.New("OVERWRITE clobbers existing cells: overwrite_acknowledged must be true")
+			}
+		}
+		if valueInputOption == "USER_ENTERED" && !boolArg(args, "allow_formulas", false) {
+			if row, col, value, ok := firstFormulaCell(args["values"]); ok {
+				return fmt.Errorf("blocked formula-like cell under USER_ENTERED at row %d, col %d: %q; set allow_formulas=true to confirm", row, col, value)
+			}
+		}
 	case "google_drive_permission_remove":
 		if !boolArg(args, "removal_acknowledged", false) {
 			return errors.New("removal_acknowledged must be true")
@@ -57,12 +79,16 @@ func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any)
 			return errors.New("anyone_with_link_acknowledged must be true for a public link")
 		}
 	case "google_docs_update":
-		if !boolArg(args, "destructive_acknowledged", false) {
-			return errors.New("destructive_acknowledged must be true")
+		if docsRequestsDestructive(args["requests"]) && !boolArg(args, "destructive_acknowledged", false) {
+			return errors.New("batch deletes or replaces document content: destructive_acknowledged must be true")
 		}
 	case "google_slides_update":
-		if !boolArg(args, "destructive_acknowledged", false) && !boolArg(args, "deck_wide_acknowledged", false) {
-			return errors.New("destructive_acknowledged or deck_wide_acknowledged must be true")
+		destructive, deckWide := slidesRequestsSafety(args["requests"])
+		if destructive && !boolArg(args, "destructive_acknowledged", false) {
+			return errors.New("batch deletes Slides content or objects: destructive_acknowledged must be true")
+		}
+		if deckWide && !boolArg(args, "deck_wide_acknowledged", false) {
+			return errors.New("deck-wide replaceAllText requires deck_wide_acknowledged=true or pageObjectIds")
 		}
 	case "google_drive_upload":
 		path := stringArg(args, "local_path", "")
@@ -73,7 +99,89 @@ func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any)
 	return nil
 }
 
-func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any) (any, error) {
+func firstFormulaCell(values any) (row, col int, value string, ok bool) {
+	rows, ok := values.([]any)
+	if !ok {
+		return 0, 0, "", false
+	}
+	formulaLeads := "=+-@＝＋－＠"
+	for rowIndex, rawRow := range rows {
+		rowValues, ok := rawRow.([]any)
+		if !ok {
+			continue
+		}
+		for colIndex, rawValue := range rowValues {
+			text, ok := rawValue.(string)
+			if !ok {
+				continue
+			}
+			trimmed := strings.TrimLeft(text, " \t\r\n")
+			if trimmed == "" {
+				continue
+			}
+			if strings.ContainsRune(formulaLeads, []rune(trimmed)[0]) || strings.HasPrefix(text, "\t") {
+				if len(text) > 80 {
+					text = text[:80]
+				}
+				return rowIndex + 1, colIndex + 1, text, true
+			}
+		}
+	}
+	return 0, 0, "", false
+}
+
+func docsRequestsDestructive(raw any) bool {
+	requests, ok := raw.([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range requests {
+		request, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		for key := range request {
+			switch key {
+			case "deleteContentRange", "replaceAllText", "deleteTableRow", "deleteTableColumn":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func slidesRequestsSafety(raw any) (destructive, deckWide bool) {
+	requests, ok := raw.([]any)
+	if !ok {
+		return false, false
+	}
+	for _, item := range requests {
+		request, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		for key, rawValue := range request {
+			switch key {
+			case "deleteText", "deleteObject":
+				destructive = true
+			case "replaceAllText":
+				destructive = true
+				value, _ := rawValue.(map[string]any)
+				if len(value) == 0 {
+					deckWide = true
+					continue
+				}
+				if ids, exists := value["pageObjectIds"].([]any); !exists || len(ids) == 0 {
+					deckWide = true
+				}
+			}
+		}
+	}
+	return destructive, deckWide
+}
+
+func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any) (result any, err error) {
+	defer recoverDispatcherPanic(name, &result, &err)
 	if d == nil || d.API == nil {
 		return nil, ErrUnavailable
 	}
@@ -139,7 +247,7 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 			}
 		}
 	}
-	result, err := d.callLocal(ctx, name, args)
+	result, err = d.callLocal(ctx, name, args)
 	return normalizeLegacyResult(name, args, result), err
 }
 
@@ -282,7 +390,8 @@ func (d *Dispatcher) callLocal(ctx context.Context, name string, args map[string
 	}
 }
 
-func (d *Dispatcher) CallHostedCapability(ctx context.Context, capability registry.UniqueHostedCapability, args map[string]any) (any, error) {
+func (d *Dispatcher) CallHostedCapability(ctx context.Context, capability registry.UniqueHostedCapability, args map[string]any) (result any, err error) {
+	defer recoverDispatcherPanic(capability.ProposedName, &result, &err)
 	if d == nil || d.Hosted == nil {
 		return nil, ErrUnavailable
 	}
@@ -294,6 +403,13 @@ func (d *Dispatcher) CallHostedCapability(ctx context.Context, capability regist
 		return nil, fmt.Errorf("hosted MCP %s: %w", capability.ProposedName, err)
 	}
 	return result, nil
+}
+
+func recoverDispatcherPanic(name string, result *any, err *error) {
+	if recovered := recover(); recovered != nil {
+		*result = nil
+		*err = fmt.Errorf("tool %q recovered panic: %v", name, recovered)
+	}
 }
 
 // AllocateDriveFileID reserves a Drive file ID without creating a remote
@@ -430,48 +546,58 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 	if object["items"] != nil && (object["has_more"] != nil || object["next_page_token"] != nil) {
 		return result
 	}
-	keys := map[string]string{
-		"google_drive_search":              "files",
-		"google_drive_recent":              "files",
-		"google_drive_shared_drives":       "drives",
-		"google_drive_changes":             "changes",
-		"google_drive_revisions":           "revisions",
-		"google_drive_permissions":         "permissions",
-		"google_drive_file_labels":         "labels",
-		"google_forms_list":                "files",
-		"google_forms_responses":           "responses",
-		"google_gmail_search":              "messages",
-		"google_gmail_search_threads":      "threads",
-		"google_gmail_labels_list":         "labels",
-		"google_calendar_list":             "items",
-		"google_calendar_search_events":    "items",
-		"google_calendar_list_calendars":   "items",
-		"google_people_contacts":           "connections",
-		"google_people_search":             "people",
-		"google_people_search_contacts":    "people",
-		"google_tasks_lists":               "items",
-		"google_tasks_list":                "items",
-		"google_chat_spaces":               "spaces",
-		"google_chat_messages":             "messages",
-		"google_chat_members":              "memberships",
-		"google_chat_search_conversations": "spaces",
+	keys := map[string][]string{
+		"google_drive_search":              {"files"},
+		"google_drive_recent":              {"files"},
+		"google_drive_shared_drives":       {"drives"},
+		"google_drive_changes":             {"changes"},
+		"google_drive_revisions":           {"revisions"},
+		"google_drive_permissions":         {"permissions"},
+		"google_drive_file_labels":         {"labels"},
+		"google_forms_list":                {"files"},
+		"google_forms_responses":           {"responses"},
+		"google_gmail_search":              {"messages"},
+		"google_gmail_search_threads":      {"threads"},
+		"google_gmail_labels_list":         {"labels"},
+		"google_calendar_list":             {"items"},
+		"google_calendar_search_events":    {"items"},
+		"google_calendar_list_calendars":   {"items", "calendars"},
+		"google_people_contacts":           {"connections"},
+		"google_people_search":             {"people"},
+		"google_people_search_contacts":    {"people"},
+		"google_tasks_lists":               {"items", "taskLists"},
+		"google_tasks_list":                {"items", "tasks"},
+		"google_chat_spaces":               {"spaces"},
+		"google_chat_messages":             {"messages"},
+		"google_chat_members":              {"memberships"},
+		"google_chat_search_conversations": {"spaces"},
 	}
-	key, ok := keys[name]
+	candidateKeys, ok := keys[name]
 	if !ok {
 		return result
 	}
-	items, ok := object[key].([]any)
-	if !ok {
+	var items []any
+	for _, key := range candidateKeys {
+		if candidate, exists := object[key].([]any); exists {
+			items = candidate
+			break
+		}
+	}
+	if items == nil {
 		return result
 	}
 	token := stringValue(object["nextPageToken"])
 	if token == "" {
 		token = stringValue(object["next_page_token"])
 	}
+	hasMore := token != ""
+	if value, ok := object["hasMoreItems"].(bool); ok {
+		hasMore = value
+	}
 	out := map[string]any{
 		"items":           items,
 		"next_page_token": token,
-		"has_more":        token != "",
+		"has_more":        hasMore,
 		"result_count":    len(items),
 	}
 	if incomplete, ok := object["incompleteSearch"].(bool); ok {
@@ -479,6 +605,9 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 	}
 	if total, ok := object["resultSizeEstimate"]; ok {
 		out["result_size_estimate"] = total
+	}
+	if accessRole, ok := object["accessRole"]; ok {
+		out["access_role"] = accessRole
 	}
 	if provenance, ok := object["provenance"]; ok {
 		out["provenance"] = provenance
