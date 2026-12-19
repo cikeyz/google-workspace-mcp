@@ -7,3 +7,10 @@ __pycache__/
 google_token*.json
 google_client_secret*.json
 google_oauth_pending.json
+
+# Go build artifacts
+bin/
+dist/
+*.test
+coverage.out
+
