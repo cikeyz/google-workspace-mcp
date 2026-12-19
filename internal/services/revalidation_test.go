@@ -105,3 +105,21 @@ func TestBuildRevalidatorValidatesUploadSizeBeforeSnapshot(t *testing.T) {
 		t.Fatal("oversized path was accepted during stage-time revalidation")
 	}
 }
+
+func TestUploadRevalidatorReappliesRootAtCommit(t *testing.T) {
+	root := t.TempDir()
+	path := root + string(os.PathSeparator) + "payload.txt"
+	if err := os.WriteFile(path, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_UPLOAD_ROOT", root)
+	dispatcher := New(googleapi.New(nil))
+	revalidate, _, err := dispatcher.BuildRevalidator(context.Background(), "google_drive_upload", map[string]any{"local_path": path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_UPLOAD_ROOT", t.TempDir())
+	if err := revalidate(context.Background()); err == nil {
+		t.Fatal("commit-time revalidation accepted a path outside the current upload root")
+	}
+}

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -25,10 +24,11 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 	}
 	if strings.HasPrefix(tool, "google_drive_") {
 		if path := stringArg(args, "local_path", ""); path != "" && (tool == "google_drive_upload" || tool == "google_drive_replace_content") {
-			if err := validateUploadPathForSnapshot(d, path); err != nil {
+			resolved, _, _, err := d.validateUploadPath(path)
+			if err != nil {
 				return nil, nil, err
 			}
-			snapshot, err := snapshotLocalFile(path)
+			snapshot, err := snapshotLocalFile(resolved)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -58,7 +58,11 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 				checks = append(checks, "Drive destination folder unchanged")
 			}
 			return func(revalidateCtx context.Context) error {
-				if err := snapshot.verify(path); err != nil {
+				resolved, _, _, err := d.validateUploadPath(path)
+				if err != nil {
+					return err
+				}
+				if err := snapshot.verify(resolved); err != nil {
 					return err
 				}
 				if fileSnapshot != nil {
@@ -120,15 +124,6 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 	return func(revalidateCtx context.Context) error {
 		return d.verifySnapshot(revalidateCtx, getter, getterArgs, snapshot)
 	}, fields, nil
-}
-
-// validateUploadPathForSnapshot applies the same boundary checks used at
-// commit time before stage-time snapshotting reads any bytes. This prevents a
-// staged operation from probing an arbitrary readable path or retaining a
-// snapshot of a file that commit would reject later.
-func validateUploadPathForSnapshot(d *Dispatcher, path string) error {
-	_, _, _, err := d.validateUploadPath(path)
-	return err
 }
 
 func revalidationGetter(tool string, args map[string]any) (string, map[string]any, []string) {
@@ -266,15 +261,7 @@ type localFileSnapshot struct {
 }
 
 func snapshotLocalFile(path string) (localFileSnapshot, error) {
-	absolute, err := filepath.Abs(strings.TrimSpace(path))
-	if err != nil {
-		return localFileSnapshot{}, fmt.Errorf("resolve local_path: %w", err)
-	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return localFileSnapshot{}, fmt.Errorf("resolve local_path symlinks: %w", err)
-	}
-	file, err := os.Open(resolved)
+	file, err := os.Open(path)
 	if err != nil {
 		return localFileSnapshot{}, err
 	}
