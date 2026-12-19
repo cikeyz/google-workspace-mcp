@@ -37,7 +37,7 @@ func (d *Dispatcher) driveGet(ctx context.Context, args map[string]any) (any, er
 	if boolArg(args, "full", false) {
 		query.Set("fields", "*")
 	} else {
-		query.Set("fields", "id,name,mimeType,modifiedTime,size,webViewLink,parents,owners,permissions,trashed,md5Checksum,version")
+		query.Set("fields", "id,name,mimeType,size,createdTime,modifiedTime,trashed,parents,owners(displayName,emailAddress),webViewLink,webContentLink,shared,capabilities(canDownload,canEdit,canShare),permissions,md5Checksum,version")
 	}
 	return d.get(ctx, "/drive/v3/files/"+id, query)
 }
@@ -66,8 +66,13 @@ func (d *Dispatcher) driveSharedDrives(ctx context.Context, args map[string]any)
 
 func (d *Dispatcher) driveChangesStart(ctx context.Context, args map[string]any) (any, error) {
 	query := url.Values{"supportsAllDrives": {"true"}, "fields": {"startPageToken"}}
-	queryString(query, "driveId", stringArg(args, "drive_id", ""))
-	return d.get(ctx, "/drive/v3/changes/startPageToken", query)
+	driveID := stringArg(args, "drive_id", "")
+	queryString(query, "driveId", driveID)
+	result, err := d.get(ctx, "/drive/v3/changes/startPageToken", query)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"start_page_token": stringArg(result, "startPageToken", ""), "drive_id": driveID}, nil
 }
 
 func (d *Dispatcher) driveChanges(ctx context.Context, args map[string]any) (any, error) {
@@ -81,8 +86,30 @@ func (d *Dispatcher) driveChanges(ctx context.Context, args map[string]any) (any
 	}
 	query := url.Values{"pageToken": {pageToken}, "supportsAllDrives": {"true"}, "includeItemsFromAllDrives": {"true"}, "includeRemoved": {boolString(args, "include_removed", true)}, "fields": {fields}}
 	queryInt(query, "pageSize", boundedPageSize(args, "max_results", 100, 1000))
-	queryString(query, "driveId", stringArg(args, "drive_id", ""))
-	return d.get(ctx, "/drive/v3/changes", query)
+	driveID := stringArg(args, "drive_id", "")
+	queryString(query, "driveId", driveID)
+	result, err := d.get(ctx, "/drive/v3/changes", query)
+	if err != nil {
+		return nil, err
+	}
+	items, _ := result["changes"].([]any)
+	for _, item := range items {
+		if change, ok := item.(map[string]any); ok {
+			normalizeDriveItemAliases(change)
+			if file, ok := change["file"].(map[string]any); ok {
+				normalizeDriveItemAliases(file)
+			}
+		}
+	}
+	nextToken := stringArg(result, "nextPageToken", "")
+	return map[string]any{
+		"items":                items,
+		"next_page_token":      nextToken,
+		"has_more":             nextToken != "",
+		"new_start_page_token": stringArg(result, "newStartPageToken", ""),
+		"result_count":         len(items),
+		"drive_id":             driveID,
+	}, nil
 }
 
 func (d *Dispatcher) driveRevisions(ctx context.Context, args map[string]any) (any, error) {

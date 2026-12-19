@@ -229,3 +229,67 @@ func TestDriveSearchRequestsIncompleteSearchField(t *testing.T) {
 		t.Fatalf("result = %#v", result)
 	}
 }
+
+func TestDriveChangesUseStableCursorEnvelope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/drive/v3/changes/startPageToken":
+			if r.URL.Query().Get("driveId") != "drive-1" {
+				t.Fatalf("driveId = %q", r.URL.Query().Get("driveId"))
+			}
+			_, _ = w.Write([]byte(`{"startPageToken":"start-1"}`))
+		case "/drive/v3/changes":
+			if r.URL.Query().Get("driveId") != "drive-1" {
+				t.Fatalf("driveId = %q", r.URL.Query().Get("driveId"))
+			}
+			_, _ = w.Write([]byte(`{"changes":[{"fileId":"file-1","file":{"id":"file-1","title":"Legacy title"}}],"nextPageToken":"next-1","newStartPageToken":"start-2"}`))
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	dispatcher := New(api)
+	start, err := dispatcher.Call(context.Background(), "google_drive_changes_start", map[string]any{"drive_id": "drive-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := start.(map[string]any)["start_page_token"]; got != "start-1" {
+		t.Fatalf("start envelope = %#v", start)
+	}
+	changes, err := dispatcher.Call(context.Background(), "google_drive_changes", map[string]any{"drive_id": "drive-1", "page_token": "start-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := changes.(map[string]any)
+	if object["drive_id"] != "drive-1" || object["next_page_token"] != "next-1" || object["new_start_page_token"] != "start-2" {
+		t.Fatalf("changes envelope = %#v", object)
+	}
+	items, ok := object["items"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("changes items = %#v", object["items"])
+	}
+	file := items[0].(map[string]any)["file"].(map[string]any)
+	if file["name"] != "Legacy title" {
+		t.Fatalf("file aliases = %#v", file)
+	}
+}
+
+func TestDriveGetRequestsSafetyAndTimestampFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fields := r.URL.Query().Get("fields")
+		for _, expected := range []string{"createdTime", "webContentLink", "shared", "capabilities(canDownload,canEdit,canShare)"} {
+			if !strings.Contains(fields, expected) {
+				t.Fatalf("fields = %q, missing %s", fields, expected)
+			}
+		}
+		_, _ = w.Write([]byte(`{"id":"file-1"}`))
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	if _, err := New(api).Call(context.Background(), "google_drive_get", map[string]any{"file_id": "file-1"}); err != nil {
+		t.Fatal(err)
+	}
+}
