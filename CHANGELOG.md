@@ -13,6 +13,12 @@
   audit events with target IDs and argument digests.
 - Made credential replacement preserve the previous token on publication
   failure and made release publication update existing releases idempotently.
+- Removed total HTTP deadlines from streaming paths, bounded JSON calls and
+  Retry-After waits, kept the stdio shim alive across per-request failures, and
+  preserved usable in-memory OAuth tokens when persistence temporarily fails.
+- Commit now refuses to start a mutation when its commit-start audit record
+  cannot be persisted. Existing release reruns verify the tag commit and remove
+  stale release assets before upload.
 
 ## v3.0.0 (2026-12-19) - native Go runtime
 

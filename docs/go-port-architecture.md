@@ -28,6 +28,8 @@ The account boundary is user-level Workspace access. Admin, Vault, organization 
 
 Mutating operations retain the existing stage, review, commit, and cancel flow. Stage performs no remote mutation. Commit revalidates current state before sending a request. Drive uploads use resumable sessions, bounded retries, pre-generated IDs where applicable, checksum verification, timestamp checks, and preserved failed operations for inspection or cancellation.
 
+Commit refuses to start a mutating operation when its commit-start audit record cannot be persisted.
+
 ## Verification gates
 
 The migration is ready for canary only after these checks pass.
