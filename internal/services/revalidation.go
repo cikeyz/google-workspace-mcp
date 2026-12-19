@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -24,6 +26,9 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 	}
 	if strings.HasPrefix(tool, "google_drive_") {
 		if path := stringArg(args, "local_path", ""); path != "" && (tool == "google_drive_upload" || tool == "google_drive_replace_content") {
+			if err := validateUploadPathForSnapshot(d, path); err != nil {
+				return nil, nil, err
+			}
 			snapshot, err := snapshotLocalFile(path)
 			if err != nil {
 				return nil, nil, err
@@ -116,6 +121,56 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 	return func(revalidateCtx context.Context) error {
 		return d.verifySnapshot(revalidateCtx, getter, getterArgs, snapshot)
 	}, fields, nil
+}
+
+// validateUploadPathForSnapshot applies the same boundary checks used at
+// commit time before stage-time snapshotting reads any bytes. This prevents a
+// staged operation from probing an arbitrary readable path or retaining a
+// snapshot of a file that commit would reject later.
+func validateUploadPathForSnapshot(d *Dispatcher, path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return errors.New("local_path is required")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("resolve local_path: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return fmt.Errorf("resolve local_path symlinks: %w", err)
+	}
+	root := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_ROOT"))
+	if d != nil && d.RequireUploadRoot && root == "" {
+		return errors.New("GOOGLE_UPLOAD_ROOT is required for daemon uploads")
+	}
+	if root != "" {
+		resolvedRoot, rootErr := filepath.EvalSymlinks(root)
+		if rootErr != nil {
+			return fmt.Errorf("resolve GOOGLE_UPLOAD_ROOT: %w", rootErr)
+		}
+		relative, relErr := filepath.Rel(resolvedRoot, resolved)
+		if relErr != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
+			return errors.New("local_path must be inside GOOGLE_UPLOAD_ROOT")
+		}
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return fmt.Errorf("stat local_path: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("local_path must reference a regular file")
+	}
+	maxBytes := int64(64 << 20)
+	if configured := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_MAX_BYTES")); configured != "" {
+		if parsed, parseErr := strconv.ParseInt(configured, 10, 64); parseErr == nil && parsed > 0 {
+			maxBytes = parsed
+		}
+	}
+	if info.Size() > maxBytes {
+		return fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
+	return nil
 }
 
 func revalidationGetter(tool string, args map[string]any) (string, map[string]any, []string) {
@@ -253,7 +308,15 @@ type localFileSnapshot struct {
 }
 
 func snapshotLocalFile(path string) (localFileSnapshot, error) {
-	file, err := os.Open(path)
+	absolute, err := filepath.Abs(strings.TrimSpace(path))
+	if err != nil {
+		return localFileSnapshot{}, fmt.Errorf("resolve local_path: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return localFileSnapshot{}, fmt.Errorf("resolve local_path symlinks: %w", err)
+	}
+	file, err := os.Open(resolved)
 	if err != nil {
 		return localFileSnapshot{}, err
 	}
@@ -261,6 +324,9 @@ func snapshotLocalFile(path string) (localFileSnapshot, error) {
 	stat, err := file.Stat()
 	if err != nil {
 		return localFileSnapshot{}, err
+	}
+	if !stat.Mode().IsRegular() {
+		return localFileSnapshot{}, errors.New("local_path must reference a regular file")
 	}
 	digest := sha256.New()
 	if _, err := io.Copy(digest, file); err != nil {

@@ -42,3 +42,10 @@ func TestCalendarPatchLeavesUnchangedAttendeesOut(t *testing.T) {
 		t.Fatalf("calendar body unexpectedly changed attendees: %#v", body)
 	}
 }
+
+func TestSliceGmailBodyUsesRuneOffsets(t *testing.T) {
+	body, start, end, total := sliceGmailBody("A😊BC", 1, 1, false)
+	if body != "😊" || start != 1 || end != 2 || total != 4 {
+		t.Fatalf("slice = %q, start=%d end=%d total=%d", body, start, end, total)
+	}
+}

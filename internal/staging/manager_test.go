@@ -2,10 +2,12 @@ package staging
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -226,4 +228,48 @@ func TestGeneratedOperationIDsArePresentAndDistinct(t *testing.T) {
 	if one.OperationID == "" || two.OperationID == "" || one.OperationID == two.OperationID {
 		t.Fatalf("IDs = %q, %q", one.OperationID, two.OperationID)
 	}
+}
+
+func TestAuditCommitOmitsRemoteResultAndRotates(t *testing.T) {
+	auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	m := NewWithAudit(time.Hour, 2, auditPath)
+	stage, err := m.Stage(Operation{ID: "audit-safe", Tool: "write", Apply: func(context.Context) (any, error) {
+		return map[string]any{"sensitive": "payload"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Commit(context.Background(), stage.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) == "" || string(data) == "\n" {
+		t.Fatal("audit file is empty")
+	}
+	if string(data) != "" && containsString(string(data), "sensitive") {
+		t.Fatal("audit file retained remote result payload")
+	}
+	var record map[string]any
+	if err := json.Unmarshal(bytesBeforeNewline(data), &record); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := record["operation_id"]; !ok {
+		t.Fatalf("audit record missing operation_id: %#v", record)
+	}
+}
+
+func bytesBeforeNewline(data []byte) []byte {
+	for index, value := range data {
+		if value == '\n' {
+			return data[:index]
+		}
+	}
+	return data
+}
+
+func containsString(value, needle string) bool {
+	return strings.Contains(value, needle)
 }

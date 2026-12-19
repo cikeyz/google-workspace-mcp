@@ -77,3 +77,31 @@ func TestBuildRevalidatorRejectsChangedDriveReplaceTarget(t *testing.T) {
 		t.Fatal("revalidation accepted a changed Drive replacement target")
 	}
 }
+
+func TestBuildRevalidatorValidatesUploadRootBeforeSnapshot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	path := outside + string(os.PathSeparator) + "payload.txt"
+	if err := os.WriteFile(path, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_UPLOAD_ROOT", root)
+	dispatcher := New(googleapi.New(nil))
+	if _, _, err := dispatcher.BuildRevalidator(context.Background(), "google_drive_upload", map[string]any{"local_path": path}); err == nil {
+		t.Fatal("outside-root path was accepted during stage-time revalidation")
+	}
+}
+
+func TestBuildRevalidatorValidatesUploadSizeBeforeSnapshot(t *testing.T) {
+	root := t.TempDir()
+	path := root + string(os.PathSeparator) + "payload.txt"
+	if err := os.WriteFile(path, []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_UPLOAD_ROOT", root)
+	t.Setenv("GOOGLE_UPLOAD_MAX_BYTES", "5")
+	dispatcher := New(googleapi.New(nil))
+	if _, _, err := dispatcher.BuildRevalidator(context.Background(), "google_drive_upload", map[string]any{"local_path": path}); err == nil {
+		t.Fatal("oversized path was accepted during stage-time revalidation")
+	}
+}
