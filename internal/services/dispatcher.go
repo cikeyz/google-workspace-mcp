@@ -122,6 +122,9 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 				if classified != nil && classified.RetryAfter > 0 {
 					delay = classified.RetryAfter
 				}
+				if delay > 30*time.Second {
+					delay = 30 * time.Second
+				}
 				timer := time.NewTimer(delay)
 				select {
 				case <-ctx.Done():

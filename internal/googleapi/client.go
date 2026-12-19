@@ -15,7 +15,8 @@ import (
 )
 
 const defaultBaseURL = "https://www.googleapis.com"
-const defaultHTTPTimeout = 60 * time.Second
+const defaultJSONTimeout = 2 * time.Minute
+const maxRetryDelay = 30 * time.Second
 
 // Client provides the shared HTTP behavior used by local Workspace handlers.
 // Authentication is injected through the supplied http.Client so credential
@@ -28,11 +29,7 @@ type Client struct {
 
 func New(httpClient *http.Client) *Client {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
-	} else if httpClient.Timeout == 0 {
-		copy := *httpClient
-		copy.Timeout = defaultHTTPTimeout
-		httpClient = &copy
+		httpClient = &http.Client{}
 	}
 	return &Client{HTTP: httpClient, BaseURL: defaultBaseURL}
 }
@@ -322,6 +319,8 @@ func cloneValues(values url.Values) url.Values {
 }
 
 func (c *Client) doJSONURL(ctx context.Context, method, requestURL string, input, output any) error {
+	ctx, cancel := requestContext(ctx)
+	defer cancel()
 	var encoded []byte
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -391,7 +390,7 @@ func retryableReadError(err error) bool {
 func retryAfter(err error, attempt int) time.Duration {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
-		return apiErr.RetryAfter
+		return minRetryDelay(apiErr.RetryAfter)
 	}
 	return time.Duration(1<<attempt) * 250 * time.Millisecond
 }
@@ -408,6 +407,8 @@ func waitRetry(ctx context.Context, delay time.Duration) error {
 }
 
 func (c *Client) doBytesURL(ctx context.Context, method, requestURL, contentType string, body []byte, output any) error {
+	ctx, cancel := requestContext(ctx)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
@@ -438,6 +439,16 @@ func (c *Client) doBytesURL(ctx context.Context, method, requestURL, contentType
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
+}
+
+func requestContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, defaultJSONTimeout)
 }
 
 // DoStream returns a successful response body to the caller. The caller owns
@@ -521,14 +532,21 @@ func RetryAfter(header http.Header) time.Duration {
 		return 0
 	}
 	if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
-		return time.Duration(seconds) * time.Second
+		return minRetryDelay(time.Duration(seconds) * time.Second)
 	}
 	if when, err := http.ParseTime(value); err == nil {
 		if delay := time.Until(when); delay > 0 {
-			return delay
+			return minRetryDelay(delay)
 		}
 	}
 	return 0
+}
+
+func minRetryDelay(delay time.Duration) time.Duration {
+	if delay > maxRetryDelay {
+		return maxRetryDelay
+	}
+	return delay
 }
 
 func IsRetryableTransport(err error) bool {

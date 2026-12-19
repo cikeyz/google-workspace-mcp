@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -144,10 +145,15 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 		return token, fmt.Errorf("encode refreshed OAuth token: %w", err)
 	}
 	// Refreshes use the same locked, same-directory atomic publication as
-	// the explicit OAuth setup commands. Surface persistence failures so the
-	// caller cannot mistake an unpersisted refresh for a healthy credential.
+	// the explicit OAuth setup commands. A refreshed access token remains
+	// usable in memory when persistence is temporarily unavailable. A newly
+	// issued refresh token is different because losing it can strand the
+	// account, so that failure remains fatal.
 	if err := writePrivateFile(s.path, append(data, '\n')); err != nil {
-		return token, fmt.Errorf("persist refreshed OAuth token: %w", err)
+		if token.RefreshToken != "" && token.RefreshToken != s.template.RefreshToken {
+			return token, fmt.Errorf("persist refreshed OAuth token: %w", err)
+		}
+		slog.Warn("could not persist refreshed OAuth token; continuing with in-memory token", "path", s.path, "error", err)
 	}
 	return token, nil
 }

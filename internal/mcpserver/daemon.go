@@ -121,7 +121,7 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 	if input == nil || output == nil {
 		return errors.New("stdio input and output are required")
 	}
-	httpClient := &http.Client{Timeout: 60 * time.Second}
+	httpClient := &http.Client{}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 4096), 32<<20)
 	var sessionID string
@@ -133,7 +133,10 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(line))
 		if err != nil {
-			return err
+			if writeErr := writeShimError(output, line, err.Error()); writeErr != nil {
+				return writeErr
+			}
+			continue
 		}
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Accept", "application/json, text/event-stream")
@@ -149,7 +152,13 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 		}
 		response, err := httpClient.Do(request)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if writeErr := writeShimError(output, line, err.Error()); writeErr != nil {
+				return writeErr
+			}
+			continue
 		}
 		if value := response.Header.Get("MCP-Session-Id"); value != "" {
 			sessionID = value
@@ -157,7 +166,10 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, 32<<20))
 		_ = response.Body.Close()
 		if readErr != nil {
-			return readErr
+			if writeErr := writeShimError(output, line, readErr.Error()); writeErr != nil {
+				return writeErr
+			}
+			continue
 		}
 		body = decodeShimResponse(body)
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -231,6 +243,11 @@ func shimErrorResponse(request []byte, message string) []byte {
 	}
 	data, _ := json.Marshal(response)
 	return data
+}
+
+func writeShimError(output io.Writer, request []byte, message string) error {
+	_, err := output.Write(append(shimErrorResponse(request, message), '\n'))
+	return err
 }
 
 func decodeShimResponse(body []byte) []byte {
