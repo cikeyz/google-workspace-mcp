@@ -36,7 +36,7 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Vulnerability scan
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Build smoke test
         run: go build ./cmd/google-workspace
       - name: Verify tag matches source version
@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: test -z "$(gofmt -l .)"
       - name: Check whitespace
-        run: git diff --check
+        run: git diff --check "${RELEASE_TAG}^" "${RELEASE_TAG}"
 
   build:
     needs: verify

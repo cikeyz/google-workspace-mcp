@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- No unreleased changes.
+
+## v3.0.1 (2026-12-19) - Go security baseline and post-port hardening
+
 - Restored Sheets safety defaults and acknowledgement gates, hardened malformed
   input handling, restored Google-native Drive exports, and normalized hosted
   pagination envelopes.
@@ -26,8 +30,6 @@
 - Commit now refuses to start a mutation when its commit-start audit record
   cannot be persisted. Existing release reruns verify the tag commit and remove
   stale release assets before upload.
-
-## v3.0.1 (2026-12-19) - Go security baseline
 
 - Pinned the supported toolchain to Go 1.27.5, which includes fixes for the
   standard-library vulnerabilities reported against Go 1.27.0.

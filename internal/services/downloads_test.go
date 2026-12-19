@@ -126,3 +126,22 @@ func TestCalendarSuggestTimeMergesBusyWindows(t *testing.T) {
 		t.Fatalf("slots = %#v", slots)
 	}
 }
+
+func TestExportExtensionCoversCommonFormats(t *testing.T) {
+	cases := map[string]string{
+		"application/vnd.oasis.opendocument.text": "odt",
+		"application/rtf":                         "rtf",
+		"application/epub+zip":                    "epub",
+		"text/html":                               "html",
+		"text/markdown":                           "md",
+		"text/tab-separated-values":               "tsv",
+		"application/zip":                         "zip",
+		"image/svg+xml":                           "svg",
+		"image/jpeg":                              "jpg",
+	}
+	for mimeType, want := range cases {
+		if got := exportExtension(mimeType); got != want {
+			t.Errorf("exportExtension(%q) = %q, want %q", mimeType, got, want)
+		}
+	}
+}

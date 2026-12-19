@@ -13,6 +13,9 @@ func InputSchema(tool LegacyTool) map[string]any {
 			"type":        jsonType(parameter.Type),
 			"description": parameterDescription(parameter),
 		}
+		if jsonType(parameter.Type) == "array" {
+			properties[parameter.Name].(map[string]any)["items"] = map[string]any{"type": arrayItemType(parameter.Type)}
+		}
 		if parameter.Default != nil {
 			properties[parameter.Name].(map[string]any)["default"] = parameter.Default
 		}
@@ -34,6 +37,24 @@ func parameterDescription(parameter ParameterSpec) string {
 		name = "parameter"
 	}
 	label := strings.ToUpper(name[:1]) + name[1:]
+	switch {
+	case strings.HasSuffix(parameter.Name, "_id") || parameter.Name == "resource_name":
+		return label + " resource identifier."
+	case strings.Contains(parameter.Name, "path"):
+		return label + " local filesystem path."
+	case parameter.Name == "page_token":
+		return "Page cursor returned by the previous result."
+	case parameter.Name == "max_results" || parameter.Name == "max_chars" || parameter.Name == "max_body_chars":
+		return label + " result limit."
+	case parameter.Name == "query" || parameter.Name == "q":
+		return "Search query or filter expression."
+	case parameter.Name == "values":
+		return "Rows or values to write."
+	case parameter.Name == "requests":
+		return "Ordered API batch requests to apply."
+	case strings.HasSuffix(parameter.Name, "_acknowledged"):
+		return "Explicit acknowledgement for this potentially destructive operation."
+	}
 	switch jsonType(parameter.Type) {
 	case "string":
 		return label + " string value."
@@ -50,6 +71,17 @@ func parameterDescription(parameter ParameterSpec) string {
 	default:
 		return label + " value."
 	}
+}
+
+func arrayItemType(typeName string) string {
+	name := strings.TrimSpace(typeName)
+	if start := strings.IndexByte(name, '['); start >= 0 && strings.HasSuffix(name, "]") {
+		inner := name[start+1 : len(name)-1]
+		if inner != "" {
+			return jsonType(inner)
+		}
+	}
+	return "object"
 }
 
 func jsonType(typeName string) string {

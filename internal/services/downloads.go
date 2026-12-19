@@ -346,6 +346,30 @@ func exportExtension(mime string) string {
 		return "xlsx"
 	case "application/vnd.openxmlformats-officedocument.presentationml.presentation":
 		return "pptx"
+	case "application/vnd.ms-word":
+		return "doc"
+	case "application/vnd.ms-excel":
+		return "xls"
+	case "application/vnd.ms-powerpoint":
+		return "ppt"
+	case "application/vnd.oasis.opendocument.text":
+		return "odt"
+	case "application/rtf":
+		return "rtf"
+	case "application/epub+zip":
+		return "epub"
+	case "text/html":
+		return "html"
+	case "text/markdown":
+		return "md"
+	case "text/tab-separated-values":
+		return "tsv"
+	case "application/zip":
+		return "zip"
+	case "image/svg+xml":
+		return "svg"
+	case "image/jpeg":
+		return "jpg"
 	default:
 		return "bin"
 	}

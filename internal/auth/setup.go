@@ -44,6 +44,8 @@ var WorkspaceScopes = []string{
 	"https://www.googleapis.com/auth/chat.memberships.readonly",
 	"https://www.googleapis.com/auth/userinfo.profile",
 	"https://www.googleapis.com/auth/chat.users.readstate",
+	"https://www.googleapis.com/auth/chat.users.spacesettings",
+	"https://www.googleapis.com/auth/userinfo.email",
 	"https://www.googleapis.com/auth/meetings.space.created",
 	"https://www.googleapis.com/auth/meetings.space.readonly",
 }
