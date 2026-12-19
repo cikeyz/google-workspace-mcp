@@ -13,4 +13,3 @@ bin/
 dist/
 *.test
 coverage.out
-
