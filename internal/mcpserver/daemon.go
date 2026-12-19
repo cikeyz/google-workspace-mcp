@@ -15,20 +15,31 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const (
-	defaultDaemonAddress = "127.0.0.1:8765"
-)
+const defaultDaemonAddress = "127.0.0.1:8765"
+const defaultShimConcurrency = 64
+
+var daemonShutdownTimeout = 5 * time.Second
 
 // HTTPHandler exposes one server instance through the MCP Streamable HTTP
 // transport. Stateless mode is intentional. The process owns the staged-write
 // manager and OAuth client, while each request remains independently usable by
 // a thin stdio shim.
 func (s *Server) HTTPHandler() http.Handler {
+	if s == nil || s.InitError != nil {
+		message := "MCP server initialization failed"
+		if s != nil && s.InitError != nil {
+			message = s.InitError.Error()
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, message, http.StatusInternalServerError)
+		})
+	}
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return s.MCP
 	}, &mcp.StreamableHTTPOptions{
@@ -45,6 +56,9 @@ func (s *Server) HTTPHandler() http.Handler {
 func (s *Server) RunDaemon(ctx context.Context, address string) error {
 	if s == nil || s.MCP == nil {
 		return errors.New("MCP server is required")
+	}
+	if s.InitError != nil {
+		return s.InitError
 	}
 	if strings.TrimSpace(address) == "" {
 		address = defaultDaemonAddress
@@ -66,14 +80,39 @@ func (s *Server) RunDaemon(ctx context.Context, address string) error {
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
 	}
+	return serveDaemon(ctx, server, listener)
+}
+
+func serveDaemon(ctx context.Context, server *http.Server, listener net.Listener) error {
+	shutdownDone := make(chan error, 1)
+	shutdownStopped := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		_ = server.Shutdown(context.Background())
+		select {
+		case <-ctx.Done():
+		case <-shutdownStopped:
+			shutdownDone <- nil
+			return
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), daemonShutdownTimeout)
+		defer cancel()
+		shutdownErr := server.Shutdown(shutdownCtx)
+		if shutdownErr != nil {
+			if closeErr := server.Close(); closeErr != nil {
+				shutdownErr = fmt.Errorf("graceful shutdown: %w; force close: %v", shutdownErr, closeErr)
+			}
+		}
+		shutdownDone <- shutdownErr
 	}()
-	err = server.Serve(listener)
-	if errors.Is(err, http.ErrServerClosed) || errors.Is(ctx.Err(), context.Canceled) {
+	err := server.Serve(listener)
+	if ctx.Err() != nil || errors.Is(err, http.ErrServerClosed) {
+		if ctx.Err() != nil {
+			return <-shutdownDone
+		}
+		close(shutdownStopped)
 		return nil
 	}
+	close(shutdownStopped)
+	_ = server.Close()
 	return err
 }
 
@@ -115,89 +154,234 @@ func daemonAuthHandler(next http.Handler, token string) http.Handler {
 // single daemon process to own tokens, HTTP pools, hosted sessions, and staged
 // writes.
 func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output io.Writer) error {
+	return runStdioShim(ctx, endpoint, input, output, defaultShimConcurrency)
+}
+
+func runStdioShim(ctx context.Context, endpoint string, input io.Reader, output io.Writer, concurrencyLimit int) error {
 	if strings.TrimSpace(endpoint) == "" {
 		return errors.New("daemon endpoint is required")
 	}
 	if input == nil || output == nil {
 		return errors.New("stdio input and output are required")
 	}
+	if concurrencyLimit <= 0 {
+		return errors.New("stdio shim concurrency limit must be positive")
+	}
 	httpClient := &http.Client{}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 4096), 32<<20)
 	var sessionID string
 	var negotiatedVersion string
+	var sessionMu sync.Mutex
+	var pendingMu sync.Mutex
+	pending := make(map[string]context.CancelFunc)
+	var outputMu sync.Mutex
+	var outputErr error
+	var requests sync.WaitGroup
+	requestSlots := make(chan struct{}, concurrencyLimit)
+	initialized := false
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
 			continue
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(line))
-		if err != nil {
-			if writeErr := writeShimError(output, line, err.Error()); writeErr != nil {
-				return writeErr
+		if requestID, ok := shimCancelRequestID(line); ok {
+			pendingMu.Lock()
+			cancel := pending[requestID]
+			pendingMu.Unlock()
+			if cancel != nil {
+				cancel()
 			}
 			continue
 		}
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Accept", "application/json, text/event-stream")
-		if version := shimProtocolVersion(line, negotiatedVersion); version != "" {
-			request.Header.Set("MCP-Protocol-Version", version)
-			setShimStandardHeaders(request.Header, version, line)
-		}
-		if token := strings.TrimSpace(os.Getenv("GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN")); token != "" {
-			request.Header.Set("Authorization", "Bearer "+token)
-		}
-		if sessionID != "" {
-			request.Header.Set("MCP-Session-Id", sessionID)
-		}
-		response, err := httpClient.Do(request)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		lineCopy := append([]byte(nil), line...)
+		requestCtx, requestCancel := context.WithCancel(ctx)
+		requestID, hasRequestID := shimRequestID(lineCopy)
+		handle := func() {
+			defer func() {
+				if hasRequestID {
+					pendingMu.Lock()
+					delete(pending, requestID)
+					pendingMu.Unlock()
+				}
+				requestCancel()
+			}()
+			requestLine := lineCopy
+			request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, bytes.NewReader(requestLine))
+			if err != nil {
+				outputMu.Lock()
+				defer outputMu.Unlock()
+				if writeErr := writeShimError(output, requestLine, err.Error()); writeErr != nil && outputErr == nil {
+					outputErr = writeErr
+				}
+				return
 			}
-			if writeErr := writeShimError(output, line, err.Error()); writeErr != nil {
-				return writeErr
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Accept", "application/json, text/event-stream")
+			sessionMu.Lock()
+			currentSession := sessionID
+			currentVersion := negotiatedVersion
+			sessionMu.Unlock()
+			if version := shimProtocolVersion(requestLine, currentVersion); version != "" {
+				request.Header.Set("MCP-Protocol-Version", version)
+				setShimStandardHeaders(request.Header, version, requestLine)
 			}
-			continue
-		}
-		if value := response.Header.Get("MCP-Session-Id"); value != "" {
-			sessionID = value
-		}
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, 32<<20))
-		_ = response.Body.Close()
-		if readErr != nil {
-			if writeErr := writeShimError(output, line, readErr.Error()); writeErr != nil {
-				return writeErr
+			if token := strings.TrimSpace(os.Getenv("GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN")); token != "" {
+				request.Header.Set("Authorization", "Bearer "+token)
 			}
-			continue
-		}
-		body = decodeShimResponse(body)
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
+			if currentSession != "" {
+				request.Header.Set("MCP-Session-Id", currentSession)
+			}
+			response, err := httpClient.Do(request)
+			if err != nil {
+				if ctx.Err() != nil || requestCtx.Err() != nil {
+					return
+				}
+				outputMu.Lock()
+				defer outputMu.Unlock()
+				if writeErr := writeShimError(output, requestLine, err.Error()); writeErr != nil && outputErr == nil {
+					outputErr = writeErr
+				}
+				return
+			}
+			if value := response.Header.Get("MCP-Session-Id"); value != "" {
+				sessionMu.Lock()
+				sessionID = value
+				sessionMu.Unlock()
+			}
+			body, readErr := io.ReadAll(io.LimitReader(response.Body, 32<<20))
+			_ = response.Body.Close()
+			if readErr != nil {
+				if ctx.Err() != nil || requestCtx.Err() != nil {
+					return
+				}
+				outputMu.Lock()
+				defer outputMu.Unlock()
+				if writeErr := writeShimError(output, requestLine, readErr.Error()); writeErr != nil && outputErr == nil {
+					outputErr = writeErr
+				}
+				return
+			}
+			body = decodeShimResponse(body)
+			if response.StatusCode < 200 || response.StatusCode >= 300 {
+				if ctx.Err() != nil || requestCtx.Err() != nil {
+					return
+				}
+				if !json.Valid(body) {
+					body = shimErrorResponse(requestLine, fmt.Sprintf("daemon HTTP status %s: %s", response.Status, strings.TrimSpace(string(body))))
+				}
+				outputMu.Lock()
+				defer outputMu.Unlock()
+				if _, writeErr := output.Write(append(body, '\n')); writeErr != nil && outputErr == nil {
+					outputErr = writeErr
+				}
+				return
+			}
+			if len(body) == 0 {
+				return
+			}
+			if ctx.Err() != nil || requestCtx.Err() != nil {
+				return
+			}
 			if !json.Valid(body) {
-				body = shimErrorResponse(line, fmt.Sprintf("daemon HTTP status %s: %s", response.Status, strings.TrimSpace(string(body))))
+				body = shimErrorResponse(requestLine, "daemon returned invalid JSON")
 			}
-			if _, err := output.Write(append(body, '\n')); err != nil {
-				return err
+			if version := shimResponseProtocolVersion(body); version != "" {
+				sessionMu.Lock()
+				negotiatedVersion = version
+				sessionMu.Unlock()
 			}
-			continue
+			outputMu.Lock()
+			defer outputMu.Unlock()
+			if _, writeErr := output.Write(append(body, '\n')); writeErr != nil && outputErr == nil {
+				outputErr = writeErr
+			}
 		}
-		if len(body) == 0 {
-			continue
-		}
-		if !json.Valid(body) {
-			body = shimErrorResponse(line, "daemon returned invalid JSON")
-		}
-		if version := shimResponseProtocolVersion(body); version != "" {
-			negotiatedVersion = version
-		}
-		if _, err := output.Write(append(body, '\n')); err != nil {
-			return err
+		// MCP negotiation must complete before later calls inherit the
+		// negotiated protocol version and session ID. Once initialized, calls
+		// run concurrently so cancellation and pings do not queue behind a
+		// long-running tool request.
+		if !initialized {
+			initialized = true
+			if hasRequestID {
+				pendingMu.Lock()
+				pending[requestID] = requestCancel
+				pendingMu.Unlock()
+			}
+			handle()
+		} else {
+			select {
+			case requestSlots <- struct{}{}:
+				if hasRequestID {
+					pendingMu.Lock()
+					pending[requestID] = requestCancel
+					pendingMu.Unlock()
+				}
+				requests.Add(1)
+				go func() {
+					defer requests.Done()
+					defer func() { <-requestSlots }()
+					handle()
+				}()
+			default:
+				requestCancel()
+				outputMu.Lock()
+				if writeErr := writeShimError(output, lineCopy, fmt.Sprintf("stdio shim concurrency limit reached (%d)", concurrencyLimit)); writeErr != nil && outputErr == nil {
+					outputErr = writeErr
+				}
+				outputMu.Unlock()
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return err
 	}
+	requests.Wait()
+	outputMu.Lock()
+	defer outputMu.Unlock()
+	if outputErr != nil {
+		return outputErr
+	}
 	return nil
+}
+
+func shimRequestID(line []byte) (string, bool) {
+	var message map[string]any
+	if err := json.Unmarshal(line, &message); err != nil {
+		return "", false
+	}
+	id, ok := message["id"]
+	if !ok || id == nil {
+		return "", false
+	}
+	encoded, err := json.Marshal(id)
+	if err != nil {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+func shimCancelRequestID(line []byte) (string, bool) {
+	var message struct {
+		Method string `json:"method"`
+		Params struct {
+			RequestID json.RawMessage `json:"requestId"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(line, &message); err != nil ||
+		(message.Method != "$/cancelRequest" && message.Method != "notifications/cancelled") ||
+		len(message.Params.RequestID) == 0 {
+		return "", false
+	}
+	var id any
+	if err := json.Unmarshal(message.Params.RequestID, &id); err != nil || id == nil {
+		return "", false
+	}
+	encoded, err := json.Marshal(id)
+	if err != nil {
+		return "", false
+	}
+	return string(encoded), true
 }
 
 func shimProtocolVersion(line []byte, negotiated string) string {

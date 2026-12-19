@@ -80,7 +80,8 @@ func mergeDiscoveredSchema(static, discovered map[string]any) map[string]any {
 
 func manifestHandler(descriptor registry.LegacyTool, server *Server, dispatcher *services.Dispatcher) mcp.ToolHandler {
 	name := descriptor.Name
-	return func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return func(ctx context.Context, request *mcp.CallToolRequest) (result *mcp.CallToolResult, err error) {
+		defer recoverToolPanic(name, &result, &err)
 		if request == nil || request.Params == nil {
 			return toolError(fmt.Errorf("%s: request parameters are required", name)), nil
 		}
@@ -143,11 +144,18 @@ func manifestHandler(descriptor registry.LegacyTool, server *Server, dispatcher 
 			}
 			return toolResult(envelope), nil
 		}
-		result, err := dispatcher.Call(ctx, name, arguments)
-		if err != nil {
-			return toolError(err), nil
+		value, callErr := dispatcher.Call(ctx, name, arguments)
+		if callErr != nil {
+			return toolError(callErr), nil
 		}
-		return toolResult(result), nil
+		return toolResult(value), nil
+	}
+}
+
+func recoverToolPanic(name string, result **mcp.CallToolResult, err *error) {
+	if recovered := recover(); recovered != nil {
+		*result = toolError(fmt.Errorf("tool %q recovered panic: %v", name, recovered))
+		*err = nil
 	}
 }
 

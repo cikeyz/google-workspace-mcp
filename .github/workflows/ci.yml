@@ -11,26 +11,40 @@ jobs:
   go:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true
       - name: Test
         run: go test -count=1 ./...
+      - name: Race test
+        run: go test -race -count=1 ./...
       - name: Vet
         run: go vet ./...
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Build
         run: go build -o bin/google-workspace ./cmd/google-workspace
       - name: Check formatting
         shell: bash
         run: test -z "$(gofmt -l .)"
       - name: No trailing whitespace
-        run: git diff --check
+        shell: bash
+        run: |
+          if output=$(git grep -nI -E '[[:blank:]]$' -- .); then
+            echo "$output"
+            exit 1
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              exit "$status"
+            fi
+          fi
       - name: No secret patterns
         shell: bash
         run: >
           ! grep -rEn "GOCSPX-|AIza[0-9A-Za-z_-]{10,}|ya29\.|4/0[A-Za-z0-9_-]{10,}|xox[bap]-" .
-          --exclude-dir=.git --exclude=ci.yml --exclude=go-ci.yml
+          --exclude-dir=.git --exclude=ci.yml

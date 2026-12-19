@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The v3.0.1 candidate changes below are pending publication.
+
+## v3.0.1 (unreleased) - Go security baseline and post-port hardening
+
+- Restored Sheets safety defaults and acknowledgement gates, hardened malformed
+  input handling, restored Google-native Drive exports, and normalized hosted
+  pagination envelopes.
+- Preserved the legacy `inherit_from_before=true` Sheets default, restored the
+  50-request Docs and Slides batch cap, bounded stdio shim concurrency, and
+  suppressed responses for canceled requests.
+- Added regression coverage for hosted result shapes, Drive slicing, Sheets
+  formula protection, Gmail label mutations, and handler panic isolation.
 - Hardened hosted read routing with legacy-to-hosted argument translation and
   legacy list-result normalization. Protocol failures now fail closed as
   documented, while transport retries use bounded backoff and `Retry-After`.
@@ -19,14 +31,15 @@
 - Commit now refuses to start a mutation when its commit-start audit record
   cannot be persisted. Existing release reruns verify the tag commit and remove
   stale release assets before upload.
-
-## v3.0.1 (2026-12-19) - Go security baseline
-
 - Pinned the supported toolchain to Go 1.27.5, which includes fixes for the
   standard-library vulnerabilities reported against Go 1.27.0.
-- Added race-detector and `govulncheck` results to the release validation record.
-- Enabled and verified the documented Google-hosted MCP APIs for the live
-  authenticated canary without changing Workspace data.
+- Added race-detector and `govulncheck` checks to the release validation record.
+- Kept hosted MCP canary status conservative. No authenticated live hosted canary
+  is asserted by repository validation, and the checked-in manifest remains
+  `documented_only` until a reproducible canary record exists.
+- Expanded and documented the full user-level OAuth scope set, including Gmail
+  settings, Chat spaces and memberships, Chat space settings, and
+  `userinfo.email`.
 
 ## v3.0.0 (2026-12-19) - native Go runtime
 

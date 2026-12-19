@@ -21,6 +21,7 @@ const (
 	DefaultCapacity = 20
 
 	operationIDBytes = 6
+	maxAuditBytes    = 10 << 20
 )
 
 var (
@@ -323,7 +324,17 @@ func cronWritesBlocked() bool {
 }
 
 func (m *Manager) audit(result CommitEnvelope) {
-	_ = m.auditEvent("commit_finished", map[string]any{"operation": result})
+	// Keep audit records useful for accountability without persisting the
+	// remote result payload, which may contain document content or other user
+	// data. The operation ID and status are enough to correlate with the
+	// review-safe response returned to the caller.
+	_ = m.auditEvent("commit_finished", map[string]any{
+		"operation_id": result.OperationID,
+		"tool":         result.Tool,
+		"applied":      result.Applied,
+		"unsupported":  result.Unsupported,
+		"error":        result.Error,
+	})
 }
 
 func (m *Manager) auditStart(op Operation) error {
@@ -373,6 +384,13 @@ func (m *Manager) auditEvent(event string, payload map[string]any) error {
 	}
 	if err := os.MkdirAll(filepath.Dir(m.auditPath), 0o700); err != nil {
 		return err
+	}
+	if info, err := os.Stat(m.auditPath); err == nil && info.Size() >= maxAuditBytes {
+		rotated := m.auditPath + ".1"
+		_ = os.Remove(rotated)
+		if err := os.Rename(m.auditPath, rotated); err != nil {
+			return err
+		}
 	}
 	file, err := os.OpenFile(m.auditPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {

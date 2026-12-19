@@ -15,16 +15,19 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
 
 // Apply performs one concrete remote mutation. Callers must reach it through
 // staging.Manager.Commit. Dispatcher.Call intentionally rejects direct writes.
-func (d *Dispatcher) Apply(ctx context.Context, name string, args map[string]any) (any, error) {
+func (d *Dispatcher) Apply(ctx context.Context, name string, args map[string]any) (result any, err error) {
+	defer recoverDispatcherPanic(name, &result, &err)
 	if d == nil {
 		return nil, ErrUnavailable
+	}
+	if err := d.ValidateMutationArguments(name, args); err != nil {
+		return nil, err
 	}
 	if d.Hosted != nil {
 		if descriptor, ok := d.Hosted.Descriptor(name); ok && descriptor.Mutability == "write" && descriptor.Routing.PreferredBackend == "hosted_mcp" && descriptor.Routing.OverlapStatus == "exact_overlap" {
@@ -142,27 +145,38 @@ func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool)
 	}
 	switch name {
 	case "google_sheets_append", "google_sheets_update":
-		if strings.TrimSpace(stringArg(args, "major_dimension", "ROWS")) != "ROWS" || boolArg(args, "allow_formulas", false) || (name == "google_sheets_append" && strings.TrimSpace(stringArg(args, "insert_data_option", "INSERT_ROWS")) != "INSERT_ROWS") {
+		// The hosted Sheets contracts do not expose the value/insert options
+		// needed to guarantee RAW writes and overwrite acknowledgement. Keep
+		// these mutations on the local REST path until the upstream schema does.
+		return nil, false
+	case "google_sheets_insert_dimension":
+		if !onlyLegacyArgs(args, "spreadsheet_id", "sheet_id", "dimension", "start_index", "end_index", "inherit_from_before") {
 			return nil, false
 		}
-		copyArg("spreadsheetId", "spreadsheet_id")
-		copyArg("range", "range_")
-		copyArg("values", "values")
-	case "google_sheets_insert_dimension":
-		for _, field := range []string{"spreadsheet_id", "sheet_id", "dimension", "start_index", "end_index", "inherit_from_before"} {
+		for _, field := range []string{"spreadsheet_id", "sheet_id", "dimension", "start_index", "end_index"} {
 			copyArg(camelCase(field), field)
 		}
+		result["inheritFromBefore"] = boolArg(args, "inherit_from_before", true)
 	case "google_drive_comment_reply":
+		if !onlyLegacyArgs(args, "file_id", "comment_id", "content") {
+			return nil, false
+		}
 		copyArg("fileId", "file_id")
 		copyArg("commentId", "comment_id")
 		copyArg("replyContent", "content")
 	case "google_gmail_send":
+		if !onlyLegacyArgs(args, "to", "cc", "bcc", "subject", "body") {
+			return nil, false
+		}
 		copyCSV("to", "to")
 		copyCSV("cc", "cc")
 		copyCSV("bcc", "bcc")
 		copyArg("subject", "subject")
 		copyArg("body", "body")
 	case "google_calendar_create":
+		if !onlyLegacyArgs(args, "calendar_id", "summary", "start", "end", "description", "location", "attendees") {
+			return nil, false
+		}
 		copyArg("calendarId", "calendar_id")
 		copyArg("summary", "summary")
 		copyArg("startTime", "start")
@@ -171,9 +185,15 @@ func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool)
 		copyArg("location", "location")
 		copyCSV("attendeeEmails", "attendees")
 	case "google_calendar_delete":
+		if !onlyLegacyArgs(args, "calendar_id", "event_id") {
+			return nil, false
+		}
 		copyArg("calendarId", "calendar_id")
 		copyArg("eventId", "event_id")
 	case "google_calendar_patch":
+		if !onlyLegacyArgs(args, "calendar_id", "event_id", "summary", "description", "location", "visibility", "start", "end", "attendees") {
+			return nil, false
+		}
 		if strings.TrimSpace(stringArg(args, "attendees", "__unchanged__")) != "__unchanged__" {
 			return nil, false
 		}
@@ -186,12 +206,17 @@ func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool)
 		}
 		copyArg("startTime", "start")
 		copyArg("endTime", "end")
-		copyCSV("addedAttendeeEmails", "attendees")
 	case "google_calendar_respond":
+		if !onlyLegacyArgs(args, "calendar_id", "event_id", "response") {
+			return nil, false
+		}
 		copyArg("calendarId", "calendar_id")
 		copyArg("eventId", "event_id")
 		copyArg("responseStatus", "response")
 	case "google_tasks_create":
+		if !onlyLegacyArgs(args, "tasklist_id", "title", "notes", "due") {
+			return nil, false
+		}
 		copyArg("taskListId", "tasklist_id")
 		copyArg("title", "title")
 		copyArg("description", "notes")
@@ -199,8 +224,15 @@ func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool)
 			return nil, false
 		}
 	case "google_tasks_delete":
+		if !onlyLegacyArgs(args, "tasklist_id", "task_id") {
+			return nil, false
+		}
+		copyArg("taskListId", "tasklist_id")
 		copyArg("taskId", "task_id")
 	case "google_chat_send":
+		if !onlyLegacyArgs(args, "space_name", "text", "thread_key", "thread_name") {
+			return nil, false
+		}
 		if strings.TrimSpace(stringArg(args, "thread_key", "")) != "" {
 			return nil, false
 		}
@@ -211,6 +243,22 @@ func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool)
 		return nil, false
 	}
 	return result, true
+}
+
+func onlyLegacyArgs(args map[string]any, allowed ...string) bool {
+	allowedSet := make(map[string]struct{}, len(allowed))
+	for _, name := range allowed {
+		allowedSet[name] = struct{}{}
+	}
+	for name, value := range args {
+		if value == nil {
+			continue
+		}
+		if _, ok := allowedSet[name]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func copyTaskDue(result, args map[string]any) bool {
@@ -259,7 +307,7 @@ func (d *Dispatcher) sheetsUpdate(ctx context.Context, args map[string]any, appe
 		return nil, errors.New("values must be an array")
 	}
 	body := map[string]any{"range": rangeName, "majorDimension": stringArg(args, "major_dimension", "ROWS"), "values": values}
-	query := url.Values{"valueInputOption": {stringArg(args, "value_input_option", "USER_ENTERED")}}
+	query := url.Values{"valueInputOption": {stringArg(args, "value_input_option", "RAW")}}
 	if appendRows {
 		query.Set("insertDataOption", stringArg(args, "insert_data_option", "INSERT_ROWS"))
 		query.Set("includeValuesInResponse", "true")
@@ -290,7 +338,7 @@ func (d *Dispatcher) sheetsInsertDimension(ctx context.Context, args map[string]
 	if end <= start {
 		return nil, errors.New("end_index must be greater than start_index")
 	}
-	body := map[string]any{"requests": []any{map[string]any{"insertDimension": map[string]any{"range": map[string]any{"sheetId": intArg(args, "sheet_id", 0), "dimension": stringArg(args, "dimension", "ROWS"), "startIndex": start, "endIndex": end}, "inheritFromBefore": boolArg(args, "inherit_from_before", false)}}}}
+	body := map[string]any{"requests": []any{map[string]any{"insertDimension": map[string]any{"range": map[string]any{"sheetId": intArg(args, "sheet_id", 0), "dimension": stringArg(args, "dimension", "ROWS"), "startIndex": start, "endIndex": end}, "inheritFromBefore": boolArg(args, "inherit_from_before", true)}}}}
 	return d.getJSONService(ctx, http.MethodPost, "https://sheets.googleapis.com/v4/spreadsheets/"+id+":batchUpdate", nil, body)
 }
 
@@ -644,6 +692,15 @@ func (d *Dispatcher) docsCreate(ctx context.Context, args map[string]any) (any, 
 	id := stringArg(document, "documentId", "")
 	if body := stringArg(args, "body", ""); id != "" && body != "" {
 		_, err = d.getJSONService(ctx, http.MethodPost, "https://docs.googleapis.com/v1/documents/"+url.PathEscape(id)+":batchUpdate", nil, map[string]any{"requests": []any{map[string]any{"insertText": map[string]any{"location": map[string]any{"index": 1}, "text": body}}}})
+		if err != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cleanupErr := d.API.DoJSON(cleanupCtx, http.MethodPatch, "/drive/v3/files/"+url.PathEscape(id), url.Values{"supportsAllDrives": {"true"}}, map[string]any{"trashed": true}, nil)
+			if cleanupErr != nil {
+				return nil, fmt.Errorf("insert initial document body for document %q: %w; cleanup failed: %v", id, err, cleanupErr)
+			}
+			return nil, fmt.Errorf("insert initial document body for document %q: %w; created document was moved to trash", id, err)
+		}
 	}
 	return result, err
 }
@@ -658,9 +715,6 @@ func (d *Dispatcher) docsAppend(ctx context.Context, args map[string]any) (any, 
 }
 
 func (d *Dispatcher) docsUpdate(ctx context.Context, args map[string]any) (any, error) {
-	if !boolArg(args, "destructive_acknowledged", false) {
-		return nil, errors.New("destructive_acknowledged must be true")
-	}
 	id, err := escapedID(args, "document_id")
 	if err != nil {
 		return nil, err
@@ -674,7 +728,7 @@ func (d *Dispatcher) gmailModifyLabels(ctx context.Context, args map[string]any)
 		return nil, err
 	}
 	body := map[string]any{"addLabelIds": splitCSV(args["add_label_ids"]), "removeLabelIds": splitCSV(args["remove_label_ids"])}
-	return d.getJSONService(ctx, http.MethodPost, "/gmail/v1/users/me/messages/"+id+"/modify", nil, body)
+	return d.getJSONService(ctx, http.MethodPost, "https://gmail.googleapis.com/gmail/v1/users/me/messages/"+id+"/modify", nil, body)
 }
 
 func (d *Dispatcher) gmailSend(ctx context.Context, args map[string]any) (any, error) {
@@ -793,9 +847,6 @@ func (d *Dispatcher) slidesCreate(ctx context.Context, args map[string]any) (any
 }
 
 func (d *Dispatcher) slidesUpdate(ctx context.Context, args map[string]any) (any, error) {
-	if !boolArg(args, "destructive_acknowledged", false) && !boolArg(args, "deck_wide_acknowledged", false) {
-		return nil, errors.New("destructive_acknowledged or deck_wide_acknowledged must be true")
-	}
 	id, err := escapedID(args, "presentation_id")
 	if err != nil {
 		return nil, err
@@ -1030,47 +1081,9 @@ type uploadSource struct {
 }
 
 func (d *Dispatcher) openUploadFile(path string) (uploadSource, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return uploadSource{}, errors.New("local_path is required")
-	}
-	absolute, err := filepath.Abs(path)
+	resolved, info, maxBytes, err := d.validateUploadPath(path)
 	if err != nil {
-		return uploadSource{}, fmt.Errorf("resolve local_path: %w", err)
-	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return uploadSource{}, fmt.Errorf("resolve local_path symlinks: %w", err)
-	}
-	root := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_ROOT"))
-	if d != nil && d.RequireUploadRoot && root == "" {
-		return uploadSource{}, errors.New("GOOGLE_UPLOAD_ROOT is required for daemon uploads")
-	}
-	if root != "" {
-		resolvedRoot, rootErr := filepath.EvalSymlinks(root)
-		if rootErr != nil {
-			return uploadSource{}, fmt.Errorf("resolve GOOGLE_UPLOAD_ROOT: %w", rootErr)
-		}
-		relative, relErr := filepath.Rel(resolvedRoot, resolved)
-		if relErr != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
-			return uploadSource{}, errors.New("local_path must be inside GOOGLE_UPLOAD_ROOT")
-		}
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return uploadSource{}, fmt.Errorf("stat local_path: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return uploadSource{}, errors.New("local_path must reference a regular file")
-	}
-	maxBytes := int64(64 << 20)
-	if configured := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_MAX_BYTES")); configured != "" {
-		if parsed, parseErr := strconv.ParseInt(configured, 10, 64); parseErr == nil && parsed > 0 {
-			maxBytes = parsed
-		}
-	}
-	if info.Size() > maxBytes {
-		return uploadSource{}, fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
+		return uploadSource{}, err
 	}
 	file, err := os.Open(resolved)
 	if err != nil {

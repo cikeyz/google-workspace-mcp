@@ -19,7 +19,9 @@ Task issue: #<issue number>, or `none` with a short reason
 ## Test plan
 
 - [ ] `go test -count=1 ./...` - observed result:
+- [ ] `go test -race -count=1 ./...` - observed result:
 - [ ] `go vet ./...` - observed result:
+- [ ] `go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...` - observed result:
 - [ ] `go build -o bin/google-workspace ./cmd/google-workspace` - observed result:
 - [ ] `gofmt -l .` is empty
 - [ ] Live Google calls were not made, or the isolated fixture and result are described

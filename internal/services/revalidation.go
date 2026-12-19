@@ -24,7 +24,11 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 	}
 	if strings.HasPrefix(tool, "google_drive_") {
 		if path := stringArg(args, "local_path", ""); path != "" && (tool == "google_drive_upload" || tool == "google_drive_replace_content") {
-			snapshot, err := snapshotLocalFile(path)
+			resolved, _, _, err := d.validateUploadPath(path)
+			if err != nil {
+				return nil, nil, err
+			}
+			snapshot, err := snapshotLocalFile(resolved)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -54,7 +58,11 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 				checks = append(checks, "Drive destination folder unchanged")
 			}
 			return func(revalidateCtx context.Context) error {
-				if err := snapshot.verify(path); err != nil {
+				resolved, _, _, err := d.validateUploadPath(path)
+				if err != nil {
+					return err
+				}
+				if err := snapshot.verify(resolved); err != nil {
 					return err
 				}
 				if fileSnapshot != nil {
@@ -261,6 +269,9 @@ func snapshotLocalFile(path string) (localFileSnapshot, error) {
 	stat, err := file.Stat()
 	if err != nil {
 		return localFileSnapshot{}, err
+	}
+	if !stat.Mode().IsRegular() {
+		return localFileSnapshot{}, errors.New("local_path must reference a regular file")
 	}
 	digest := sha256.New()
 	if _, err := io.Copy(digest, file); err != nil {

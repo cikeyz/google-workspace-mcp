@@ -31,7 +31,7 @@
 </p>
 
 > [!NOTE]
-> v3.0.1 is the current native Go release. It removes the retired Python deployment,
+> v3.0.1 is the prepared native Go release. It removes the retired Python deployment,
 > keeps the existing Workspace tool names, and adds Streamable HTTP daemon and
 > stdio shim transports for local and VPS use.
 >
@@ -271,6 +271,7 @@ Empty results are `{"items": [], "has_more": false}`, never an error.
 | `GOOGLE_TOKEN_PATH` | `<state>/google_token.json` | OAuth token override |
 | `GOOGLE_CLIENT_SECRET_PATH` | `<state>/google_client_secret.json` | OAuth client override |
 | `GOOGLE_DOWNLOAD_DIR` | `<state>/downloads/google` | Download target |
+| `GOOGLE_UPLOAD_ROOT` | Empty | Required upload staging root. Local upload paths must resolve inside this directory |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` | `127.0.0.1:8765` | Streamable HTTP daemon bind address |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_URL` | `http://127.0.0.1:8765/mcp` | stdio shim target |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` | Empty | Bearer token for daemon requests. Required by default for all binds |
@@ -290,6 +291,13 @@ require `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`.
 
 - `state/` holds a Gmail-capable OAuth grant. Keep the directory
   user-private and never commit it (already in `.gitignore`).
+- The `auth-url` flow always requests these full user-level scopes for the
+  complete tool surface: `gmail.settings.basic`, `chat.spaces`,
+  `chat.memberships`, `chat.users.spacesettings`, and `userinfo.email`. Run
+  `auth-url` and `auth-code` again when an older token lacks them.
+- Set `GOOGLE_UPLOAD_ROOT` to a dedicated user-private directory before
+  enabling uploads. Upload staging rejects paths
+  outside that root, non-regular files, and files over the configured limit.
 - Staged writes expire after 24h, cap at 20 concurrent, and fail closed in
   cron sessions.
 - The audit log records write metadata with bodies redacted to counts and
@@ -310,8 +318,8 @@ an authenticated state home and should be run against an isolated fixture.
 
 ## Releases
 
-The current release is [v3.0.1](https://github.com/cikeyz/google-workspace-mcp/releases/tag/v3.0.1).
-It is a breaking runtime release because the supported implementation is now
+The prepared release is [v3.0.1](docs/releases/v3.0.1.md). It has not been
+published as a GitHub Release yet. It is a breaking runtime release because the supported implementation is now
 the Go binary. The public tool names, OAuth state layout, and staged-write
 contract remain compatible. Stdio remains available, and Streamable HTTP is
 added for shared local and VPS deployments.

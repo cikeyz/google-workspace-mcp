@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -22,20 +23,21 @@ func (d *Dispatcher) docsRead(ctx context.Context, args map[string]any) (any, er
 		return nil, err
 	}
 	text := extractDocumentText(document)
+	textChars := utf8.RuneCountInString(text)
 	maxChars := intArg(args, "max_chars", 30000)
 	if maxChars < 1 {
 		return nil, fmt.Errorf("max_chars must be positive")
 	}
-	if len(text) > maxChars {
-		text = text[:maxChars]
+	if textChars > maxChars {
+		text = string([]rune(text)[:maxChars])
 	}
 	result := map[string]any{
 		"document_id":    args["document_id"],
 		"title":          document["title"],
 		"revisionId":     document["revisionId"],
 		"text":           text,
-		"text_truncated": len(extractDocumentText(document)) > len(text),
-		"text_chars":     len(extractDocumentText(document)),
+		"text_truncated": textChars > maxChars,
+		"text_chars":     textChars,
 	}
 	if boolArg(args, "full", false) {
 		result["raw"] = document
@@ -191,22 +193,7 @@ func (d *Dispatcher) gmailGet(ctx context.Context, args map[string]any) (any, er
 	}
 	full := boolArg(args, "full", false)
 	maxChars := intArg(args, "max_body_chars", 8000)
-	end := len(rawBody)
-	if !full {
-		if maxChars < 0 {
-			maxChars = 0
-		}
-		if start+maxChars < end {
-			end = start + maxChars
-		}
-	}
-	if start > len(rawBody) {
-		start = len(rawBody)
-	}
-	if end < start {
-		end = start
-	}
-	body := rawBody[start:end]
+	body, start, end, bodyChars := sliceGmailBody(rawBody, start, maxChars, full)
 	result := map[string]any{
 		"id":             args["message_id"],
 		"threadId":       message["threadId"],
@@ -218,15 +205,38 @@ func (d *Dispatcher) gmailGet(ctx context.Context, args map[string]any) (any, er
 		"attachments":    gmailAttachments(message["payload"]),
 		"body":           body,
 		"body_start":     start,
-		"body_truncated": end < len(rawBody),
-		"body_chars":     len(rawBody),
+		"body_truncated": end < bodyChars,
+		"body_chars":     bodyChars,
 	}
-	if end < len(rawBody) {
+	if end < bodyChars {
 		result["next_start_char"] = end
 	} else {
 		result["next_start_char"] = nil
 	}
 	return result, nil
+}
+
+// sliceGmailBody uses rune indexes because the public contract calls these
+// values characters. Byte slicing could split UTF-8 and return invalid text.
+func sliceGmailBody(raw string, start, maxChars int, full bool) (string, int, int, int) {
+	runes := []rune(raw)
+	total := len(runes)
+	if start < 0 {
+		start = 0
+	}
+	if start > total {
+		start = total
+	}
+	end := total
+	if !full {
+		if maxChars < 0 {
+			maxChars = 0
+		}
+		if maxChars < end-start {
+			end = start + maxChars
+		}
+	}
+	return string(runes[start:end]), start, end, total
 }
 
 func extractDocumentText(value any) string {

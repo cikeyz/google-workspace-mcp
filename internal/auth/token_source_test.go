@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/state"
@@ -97,6 +98,62 @@ func TestPersistingTokenSourceFailsWhenNewRefreshTokenCannotPersist(t *testing.T
 	}
 	if _, err := source.Token(); err == nil {
 		t.Fatal("new refresh token persistence failure unexpectedly succeeded")
+	}
+}
+
+func TestPersistingTokenSourceUpdatesTemplateAfterPersist(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "token.json")
+	source := &persistingTokenSource{
+		source: staticTokenSource{token: &oauth2.Token{
+			AccessToken:  "access",
+			TokenType:    "Bearer",
+			RefreshToken: "refresh",
+		}},
+		path:     path,
+		template: tokenEnvelope{RefreshToken: "refresh"},
+	}
+	if _, err := source.Token(); err != nil {
+		t.Fatal(err)
+	}
+	if source.template.AccessToken != "access" || source.template.AccessTokenAlias != "access" {
+		t.Fatalf("template was not updated after persistence: %#v", source.template)
+	}
+	if _, err := source.Token(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPersistingTokenSourceSerializesConcurrentTemplateAccess(t *testing.T) {
+	dir := t.TempDir()
+	source := &persistingTokenSource{
+		source: staticTokenSource{token: &oauth2.Token{
+			AccessToken:  "access",
+			TokenType:    "Bearer",
+			RefreshToken: "refresh",
+		}},
+		path:     filepath.Join(dir, "token.json"),
+		template: tokenEnvelope{RefreshToken: "refresh"},
+	}
+	const callers = 32
+	var group sync.WaitGroup
+	group.Add(callers)
+	for i := 0; i < callers; i++ {
+		go func() {
+			defer group.Done()
+			if _, err := source.Token(); err != nil {
+				t.Errorf("Token() = %v", err)
+			}
+		}()
+	}
+	group.Wait()
+	if source.template.AccessToken != "access" || source.template.AccessTokenAlias != "access" {
+		t.Fatalf("template = %#v", source.template)
+	}
+	if data, err := os.ReadFile(source.path); err != nil {
+		t.Fatal(err)
+	} else if !json.Valid(data) {
+		t.Fatalf("persisted token is invalid JSON: %s", data)
 	}
 }
 

@@ -207,17 +207,49 @@ func (c *Client) ResumableUploadReader(ctx context.Context, method, endpoint str
 		if _, err := io.ReadFull(reader, chunk); err != nil {
 			return nil, fmt.Errorf("read upload chunk at offset %d: %w", offset, err)
 		}
-		result, nextOffset, done, err := c.uploadResumableChunk(ctx, location, contentType, chunk, int(offset), int(size))
-		if err != nil {
-			return nil, err
+		for len(chunk) > 0 {
+			result, nextOffset, done, err := c.uploadResumableChunk(ctx, location, contentType, chunk, int(offset), int(size))
+			if err != nil {
+				return nil, err
+			}
+			if done {
+				return result, nil
+			}
+			if int64(nextOffset) < offset || int64(nextOffset) > offset+int64(len(chunk)) || int64(nextOffset) > size {
+				return nil, fmt.Errorf("invalid resumable upload range %d", nextOffset)
+			}
+			if int64(nextOffset) == offset {
+				// A 308 without Range does not report progress. Query the
+				// session before deciding that the upload is stuck.
+				statusResult, statusOffset, statusDone, statusErr := c.uploadResumableChunk(ctx, location, contentType, nil, int(offset), int(size))
+				if statusErr != nil {
+					return nil, statusErr
+				}
+				if statusDone {
+					return statusResult, nil
+				}
+				if statusOffset <= int(offset) || int64(statusOffset) > size {
+					return nil, fmt.Errorf("resumable upload made no progress at offset %d", offset)
+				}
+				nextOffset = statusOffset
+			}
+			consumed := int64(nextOffset) - offset
+			if consumed > int64(len(chunk)) {
+				return nil, fmt.Errorf("resumable upload range skipped buffered data at offset %d", nextOffset)
+			}
+			chunk = chunk[consumed:]
+			offset = int64(nextOffset)
 		}
-		if done {
-			return result, nil
-		}
-		if int64(nextOffset) <= offset || int64(nextOffset) > size {
-			return nil, fmt.Errorf("invalid resumable upload range %d", nextOffset)
-		}
-		offset = int64(nextOffset)
+	}
+	// A server may acknowledge the final chunk with 308 before returning the
+	// completion resource. Query the session once so a fully persisted upload
+	// is not reported as an ambiguous failure.
+	result, _, done, err := c.uploadResumableChunk(ctx, location, contentType, nil, int(size), int(size))
+	if err != nil {
+		return nil, err
+	}
+	if done {
+		return result, nil
 	}
 	return nil, errors.New("resumable upload ended without a completion response")
 }
@@ -225,7 +257,7 @@ func (c *Client) ResumableUploadReader(ctx context.Context, method, endpoint str
 func (c *Client) uploadResumableChunk(ctx context.Context, location, contentType string, data []byte, offset, total int) (map[string]any, int, bool, error) {
 	rangeHeader := fmt.Sprintf("bytes %d-%d/%d", offset, offset+len(data)-1, total)
 	if len(data) == 0 {
-		rangeHeader = "bytes */0"
+		rangeHeader = fmt.Sprintf("bytes */%d", total)
 	}
 	var lastErr error
 	for attempt := 0; attempt < 4; attempt++ {

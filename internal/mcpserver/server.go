@@ -27,6 +27,7 @@ type Server struct {
 	Dispatcher *services.Dispatcher
 	AuthError  string
 	AuthCheck  func(context.Context) error
+	InitError  error
 }
 
 func New() *Server {
@@ -64,9 +65,13 @@ func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.
 	addPrompts(mcpServer)
 	if err := addManifestTools(server, dispatcher); err != nil {
 		logger.Error("registering compatibility manifest", "error", err)
+		server.InitError = fmt.Errorf("register compatibility manifest: %w", err)
 	}
 	if err := addHostedOnlyTools(server, dispatcher); err != nil {
 		logger.Error("registering hosted-only tools", "error", err)
+		if server.InitError == nil {
+			server.InitError = fmt.Errorf("register hosted-only tools: %w", err)
+		}
 	}
 	return server
 }
@@ -86,7 +91,9 @@ func defaultDispatcher() (*services.Dispatcher, error, func(context.Context) err
 		_ = hostedRouter.DiscoverSchemas(discoveryCtx)
 		cancel()
 	}
-	return services.NewWithHosted(client, hostedRouter), nil, func(ctx context.Context) error {
+	dispatcher := services.NewWithHosted(client, hostedRouter)
+	dispatcher.RequireUploadRoot = true
+	return dispatcher, nil, func(ctx context.Context) error {
 		_, err := source.Token()
 		return err
 	}
@@ -238,9 +245,15 @@ func (s *Server) Run(ctx context.Context, reader io.ReadCloser, writer io.WriteC
 	if reader == nil || writer == nil {
 		return errors.New("stdio reader and writer are required")
 	}
+	if s.InitError != nil {
+		return s.InitError
+	}
 	return s.MCP.Run(ctx, &mcp.IOTransport{Reader: reader, Writer: writer})
 }
 
 func (s *Server) RunStdio(ctx context.Context) error {
+	if s.InitError != nil {
+		return s.InitError
+	}
 	return s.MCP.Run(ctx, &mcp.StdioTransport{})
 }

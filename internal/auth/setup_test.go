@@ -29,6 +29,24 @@ func TestWritePrivateFileCleansTemporaryAfterSuccess(t *testing.T) {
 	}
 }
 
+func TestWorkspaceScopesCoverFullUserLevelMutationSurface(t *testing.T) {
+	want := map[string]bool{
+		"https://www.googleapis.com/auth/gmail.settings.basic": false,
+		"https://www.googleapis.com/auth/chat.spaces":          false,
+		"https://www.googleapis.com/auth/chat.memberships":     false,
+	}
+	for _, scope := range WorkspaceScopes {
+		if _, ok := want[scope]; ok {
+			want[scope] = true
+		}
+	}
+	for scope, found := range want {
+		if !found {
+			t.Fatalf("WorkspaceScopes missing %s", scope)
+		}
+	}
+}
+
 func TestAuthorizationURLPersistsPKCESession(t *testing.T) {
 	dir := t.TempDir()
 	paths := state.Resolve(filepath.Join(dir, "google-workspace.exe"))

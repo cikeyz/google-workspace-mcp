@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -133,21 +134,56 @@ func (d *Dispatcher) driveRecent(ctx context.Context, args map[string]any) (any,
 }
 
 func (d *Dispatcher) driveReadContent(ctx context.Context, args map[string]any) (any, error) {
+	const maxStartChars = 1_000_000
 	id, err := escapedID(args, "file_id")
 	if err != nil {
 		return nil, err
 	}
-	response, err := d.API.DoStream(ctx, http.MethodGet, "/drive/v3/files/"+id, url.Values{"alt": {"media"}})
+	maxChars := intArg(args, "max_chars", 30000)
+	start := intArg(args, "start_char", 0)
+	if maxChars < 1 || maxChars > 200000 {
+		return nil, errors.New("max_chars must be between 1 and 200000")
+	}
+	if start < 0 {
+		return nil, errors.New("start_char must be non-negative")
+	}
+	if start > maxStartChars {
+		return nil, fmt.Errorf("start_char must be at most %d", maxStartChars)
+	}
+	metadata, err := d.get(ctx, "/drive/v3/files/"+id, url.Values{
+		"supportsAllDrives": {"true"},
+		"fields":            {"id,name,mimeType,size,trashed"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if boolArg(metadata, "trashed", false) {
+		return nil, fmt.Errorf("file %q is in the trash", args["file_id"])
+	}
+	mimeType := stringArg(metadata, "mimeType", "")
+	var response *http.Response
+	switch mimeType {
+	case "application/vnd.google-apps.document", "application/vnd.google-apps.presentation":
+		response, err = d.API.DoStreamAt(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+id+"/export", url.Values{"mimeType": {"text/plain"}})
+	case "application/vnd.google-apps.drawing":
+		response, err = d.API.DoStreamAt(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+id+"/export", url.Values{"mimeType": {"image/svg+xml"}})
+	case "application/vnd.google-apps.spreadsheet":
+		response, err = d.API.DoStreamAt(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+id+"/export", url.Values{"mimeType": {"text/csv"}})
+	default:
+		// Preserve the legacy read-content contract for text-like application
+		// types and unknown media. The caller requested a bounded textual window,
+		// so binary bytes are still sanitized below instead of rejected here.
+		response, err = d.API.DoStream(ctx, http.MethodGet, "/drive/v3/files/"+id, url.Values{"alt": {"media"}})
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
-	maxChars := intArg(args, "max_chars", 30000)
-	if maxChars <= 0 {
-		maxChars = 30000
+	limitBytes := (int64(start) + int64(maxChars) + 1) * 4
+	if limitBytes < 0 {
+		return nil, errors.New("requested content window is too large")
 	}
-	start := intArg(args, "start_char", 0)
-	data, err := io.ReadAll(io.LimitReader(response.Body, int64((start+maxChars)*4)))
+	data, err := io.ReadAll(io.LimitReader(response.Body, limitBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +199,25 @@ func (d *Dispatcher) driveReadContent(ctx context.Context, args map[string]any) 
 	if end > len(characters) {
 		end = len(characters)
 	}
-	return map[string]any{"file_id": args["file_id"], "content": string(characters[start:end]), "truncated": end < len(characters)}, nil
+	content := string(characters[start:end])
+	truncated := end < len(characters) || int64(len(data)) >= limitBytes
+	result := map[string]any{
+		"file_id":          args["file_id"],
+		"content":          content,
+		"truncated":        truncated,
+		"id":               args["file_id"],
+		"name":             stringArg(metadata, "name", stringArg(args, "file_id", "")),
+		"mimeType":         mimeType,
+		"text":             content,
+		"text_start":       start,
+		"text_truncated":   truncated,
+		"text_chars":       len(characters),
+		"text_chars_exact": !truncated,
+	}
+	if truncated {
+		result["next_start_char"] = start + len(content)
+	}
+	return result, nil
 }
 
 func (d *Dispatcher) downloadDrive(ctx context.Context, args map[string]any) (*http.Response, error) {

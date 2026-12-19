@@ -50,7 +50,8 @@
       "unsupported_hosted_capability",
       "transport_timeout_or_connection_error",
       "dns_or_tls_error",
-      "http_502_503_504_after_bounded_retry"
+      "http_502_503_504_after_bounded_retry",
+      "malformed_hosted_result"
     ],
     "auto_fallback_forbidden_on": [
       "http_429_rate_or_quota_limit",
@@ -919,7 +920,7 @@
       "title": "Commit Staged Write",
       "service": "write_control",
       "source_line": 440,
-      "summary": "APPLY a staged Google Workspace write operation. Single-use: after commit the",
+      "summary": "Apply a staged Google Workspace write operation. The operation is single-use and is removed after a successful commit.",
       "mutability": "control",
       "annotations": {
         "read_only": false,
@@ -1053,10 +1054,10 @@
         }
       ],
       "routing": {
-        "preferred_backend": "hosted_mcp",
-        "fallback_backend": "local_rest",
-        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
-        "overlap_status": "exact_overlap",
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_preferred_for_local_contract",
+        "overlap_status": "partial_overlap",
         "hosted_equivalents": [
           {
             "product": "sheets",
@@ -1067,7 +1068,7 @@
             ]
           }
         ],
-        "notes": "Staged write; commit targets hosted append_values when supported and never auto-fails over after uncertain write responses."
+        "notes": "Local REST preferred to preserve RAW writes, insert options, and overwrite acknowledgement. Hosted equivalent recorded to prevent duplicate alias."
       }
     },
     {
@@ -1075,7 +1076,7 @@
       "title": "Get Conditional Formats",
       "service": "sheets",
       "source_line": 2871,
-      "summary": "List conditional-format rules per tab of a spreadsheet (promotes the",
+      "summary": "List conditional-format rules for each tab of a spreadsheet.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -1114,7 +1115,7 @@
       "title": "Create Spreadsheet (staged)",
       "service": "sheets",
       "source_line": 676,
-      "summary": "STAGED write: create a new spreadsheet with the given title and one tab",
+      "summary": "Staged write to create a new spreadsheet with the given title and one tab.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -1185,7 +1186,7 @@
       "title": "Insert Sheet Dimension (staged)",
       "service": "sheets",
       "source_line": 3266,
-      "summary": "STAGED write: insert empty rows or columns into one sheet tab (shifts existing",
+      "summary": "Staged write to insert empty rows or columns into one sheet tab and shift existing data.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -1262,7 +1263,7 @@
       "title": "Get Spreadsheet Metadata",
       "service": "sheets",
       "source_line": 514,
-      "summary": "Get a spreadsheet's full metadata: title, all sheet tabs with sheetId, index,",
+      "summary": "Get a spreadsheet's full metadata, including its title and sheet tabs with IDs and indexes.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -1405,7 +1406,7 @@
       "title": "Update Sheet Range (staged)",
       "service": "sheets",
       "source_line": 571,
-      "summary": "STAGED write: overwrite cells in a spreadsheet. values = list of rows, each a list",
+      "summary": "Staged write to overwrite spreadsheet cells. values is a list of rows, each containing cell values.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -1462,10 +1463,10 @@
         }
       ],
       "routing": {
-        "preferred_backend": "hosted_mcp",
-        "fallback_backend": "local_rest",
-        "fallback_policy": "no_auto_write_failover;local_stage_commit_preserved",
-        "overlap_status": "exact_overlap",
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "no_auto_write_failover;local_rest_preferred_for_local_contract",
+        "overlap_status": "partial_overlap",
         "hosted_equivalents": [
           {
             "product": "sheets",
@@ -1476,7 +1477,7 @@
             ]
           }
         ],
-        "notes": "Staged write with live-cell revalidation on commit; never auto-fails over after uncertain write responses."
+        "notes": "Local REST preferred to preserve RAW writes, formula protection, and overwrite safety. Hosted equivalent recorded to prevent duplicate alias."
       }
     },
     {
@@ -2391,7 +2392,7 @@
       "title": "Read Drive File Content",
       "service": "drive",
       "source_line": 3180,
-      "summary": "Read a Drive file as inline text (read-only, no local download). Google Docs",
+      "summary": "Read a Drive file as inline text without a local download. Google Docs, Sheets, and Slides use native exports.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -2429,10 +2430,10 @@
         }
       ],
       "routing": {
-        "preferred_backend": "hosted_mcp",
-        "fallback_backend": "local_rest",
-        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
-        "overlap_status": "exact_overlap",
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "local_rest_preferred_for_local_contract",
+        "overlap_status": "partial_overlap",
         "hosted_equivalents": [
           {
             "product": "drive",
@@ -2443,7 +2444,7 @@
             ]
           }
         ],
-        "notes": "Hosted primary; local REST preserves UTF-8 windowing and Google export formatting fallback."
+        "notes": "Local REST preferred to preserve UTF-8 windowing and Google export formatting. Hosted equivalent recorded to prevent duplicate alias."
       }
     },
     {
@@ -3351,7 +3352,7 @@
       "title": "Read Doc",
       "service": "docs",
       "source_line": 1911,
-      "summary": "Read a Google Doc: title, revisionId, and the extracted text (all tabs, paragraphs,",
+      "summary": "Read a Google Doc's title, revision ID, and extracted text from its tabs and paragraphs.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3389,9 +3390,9 @@
         }
       ],
       "routing": {
-        "preferred_backend": "hosted_mcp",
-        "fallback_backend": "local_rest",
-        "fallback_policy": "auto_on_unsupported_or_transport_error;opt_in_for_quota",
+        "preferred_backend": "local_rest",
+        "fallback_backend": null,
+        "fallback_policy": "local_rest_preferred_for_local_contract",
         "overlap_status": "partial_overlap",
         "hosted_equivalents": [
           {
@@ -3403,7 +3404,7 @@
             ]
           }
         ],
-        "notes": "Hosted primary; daemon preserves structured all-tabs text extraction and revisionId output parity."
+        "notes": "Local REST preferred to preserve structured all-tabs text extraction and revisionId output parity. Hosted equivalent recorded to prevent duplicate alias."
       }
     },
     {
@@ -3411,7 +3412,7 @@
       "title": "Update Doc (staged)",
       "service": "docs",
       "source_line": 3773,
-      "summary": "STAGED write: apply up to 50 structural edits to a Google Doc in one batch",
+      "summary": "Staged write to apply up to 50 structural edits to a Google Doc in one batch.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -3473,7 +3474,7 @@
       "title": "Get Form",
       "service": "forms",
       "source_line": 2024,
-      "summary": "Get a form's resource: info (title, description), settings",
+      "summary": "Get a Google Form resource with its title, description, and settings.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3518,7 +3519,7 @@
       "title": "List Forms",
       "service": "forms",
       "source_line": 2000,
-      "summary": "List Google Forms in Drive. Returns an envelope {items, next_page_token, has_more,",
+      "summary": "List Google Forms in Drive with the standard items and cursor pagination envelope.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3570,7 +3571,7 @@
       "title": "Read Form Responses",
       "service": "forms",
       "source_line": 2054,
-      "summary": "Read submitted responses of a Google Form. Returns an envelope {items,",
+      "summary": "Read submitted responses of a Google Form with the standard items envelope.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3677,7 +3678,7 @@
       "title": "Get Gmail Message",
       "service": "gmail",
       "source_line": 2196,
-      "summary": "Read one Gmail message: ALL headers, labels, snippet, internalDate, sizeEstimate,",
+      "summary": "Read one Gmail message with headers, labels, snippet, internal date, and size metadata.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3743,7 +3744,7 @@
       "title": "List Gmail Labels",
       "service": "gmail",
       "source_line": 3084,
-      "summary": "List Gmail labels (id, name, type). Label IDs are the input to",
+      "summary": "List Gmail labels with their IDs, names, and types. Use the IDs for label mutations.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3785,7 +3786,7 @@
       "title": "Modify Gmail Labels (staged)",
       "service": "gmail",
       "source_line": 3094,
-      "summary": "STAGED write: add/remove Gmail labels on one message (comma-separated label IDs,",
+      "summary": "Staged write to add or remove comma-separated Gmail label IDs on one message.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -3922,7 +3923,7 @@
       "title": "Search Gmail Threads",
       "service": "gmail",
       "source_line": 3137,
-      "summary": "Search Gmail at thread level (read-only). query = Gmail search syntax;",
+      "summary": "Search Gmail at thread level using Gmail search syntax.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3989,7 +3990,7 @@
       "title": "Send Gmail (staged)",
       "service": "gmail",
       "source_line": 2885,
-      "summary": "STAGED write: send an email via Gmail (plain text). to/cc/bcc are",
+      "summary": "Staged write to send a plain-text Gmail message with to, cc, and bcc recipients.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -4060,7 +4061,7 @@
       "title": "Get Gmail Thread",
       "service": "gmail",
       "source_line": 2747,
-      "summary": "Get a Gmail thread summary in one call (id + per-message metadata: From/Subject/Date",
+      "summary": "Get a Gmail thread summary with the thread ID and per-message sender, subject, and date metadata.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -4108,7 +4109,7 @@
       "title": "Create Calendar Event (staged)",
       "service": "calendar",
       "source_line": 2278,
-      "summary": "STAGED write: create a calendar event. start/end = ISO 8601 WITH timezone",
+      "summary": "Staged write to create a calendar event. start and end must be ISO 8601 values with time zones.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -4298,7 +4299,7 @@
       "title": "Get Calendar Event",
       "service": "calendar",
       "source_line": 2270,
-      "summary": "Get one calendar event by ID. Returns the FULL event resource",
+      "summary": "Get one calendar event by ID and return its full event resource.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -4737,7 +4738,7 @@
       "title": "Suggest Meeting Time",
       "service": "calendar",
       "source_line": 3392,
-      "summary": "Suggest free slots (read-only compute over freebusy). time_min/max ISO 8601,",
+      "summary": "Suggest free calendar slots using read-only free-busy computation and ISO 8601 bounds.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -4801,7 +4802,7 @@
       "title": "List Contacts",
       "service": "people",
       "source_line": 2354,
-      "summary": "List the user's Google contacts. Returns an envelope {items, next_page_token,",
+      "summary": "List the user's Google contacts with the standard items and cursor pagination envelope.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -4933,7 +4934,7 @@
       "title": "Search Contacts",
       "service": "people",
       "source_line": 2777,
-      "summary": "Search contacts by name/email/org substring (filters the connections list",
+      "summary": "Search contacts by name, email, or organization substring across the connections list.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -4984,7 +4985,7 @@
       "title": "Search Contacts (server-side)",
       "service": "people",
       "source_line": 3536,
-      "summary": "Server-side contact search (read-only, prefix match on names, emails, phones,",
+      "summary": "Search contacts server-side with read-only prefix matching across names, emails, and phones.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -5078,7 +5079,7 @@
       "title": "Get Presentation",
       "service": "slides",
       "source_line": 2409,
-      "summary": "Read a Google Slides presentation: title, revision, slide count, and per-slide detail \u2014",
+      "summary": "Read a Google Slides presentation with its title, revision, slide count, and per-slide details.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -5138,7 +5139,7 @@
       "title": "Update Presentation (staged)",
       "service": "slides",
       "source_line": 3862,
-      "summary": "STAGED write: apply up to 50 structural edits to Google Slides in one batch",
+      "summary": "Staged write to apply up to 50 structural edits to Google Slides in one batch.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -5206,7 +5207,7 @@
       "title": "Create Task (staged)",
       "service": "tasks",
       "source_line": 2530,
-      "summary": "STAGED write: create a task (title, optional notes, optional due). tasklist_id = '@default'",
+      "summary": "Staged write to create a task with a title and optional notes or due date. tasklist_id defaults to '@default'.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -5471,7 +5472,7 @@
       "title": "List Task Lists",
       "service": "tasks",
       "source_line": 2487,
-      "summary": "List the user's task lists. Returns an envelope {items, next_page_token, has_more,",
+      "summary": "List the user's task lists with the standard items and cursor pagination envelope.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -5650,7 +5651,7 @@
       "title": "Mark Chat Unread (staged)",
       "service": "chat",
       "source_line": 3487,
-      "summary": "STAGED write: mark a Chat space as unread (restores your unread badge from the",
+      "summary": "Staged write to mark a Chat space as unread and restore its unread badge.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -5838,7 +5839,7 @@
       "title": "Search Chat Conversations",
       "service": "chat",
       "source_line": 3434,
-      "summary": "Search the Chat spaces you belong to by name (read-only). query matches space",
+      "summary": "Search the Chat spaces you belong to by name. query matches space names and descriptions.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -5959,7 +5960,7 @@
       "title": "List Chat Spaces",
       "service": "chat",
       "source_line": 2622,
-      "summary": "List Google Chat spaces the user belongs to. Returns an envelope {items,",
+      "summary": "List Google Chat spaces the user belongs to with the standard items envelope.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -6092,7 +6093,7 @@
       "title": "Universal Search",
       "service": "universal",
       "source_line": 3551,
-      "summary": "Fan one query out across Gmail, Drive, Calendar, and Contacts in a single call",
+      "summary": "Fan one query out across Gmail, Drive, Calendar, and Contacts in a single call and merge the results.",
       "mutability": "read",
       "annotations": {
         "read_only": true,

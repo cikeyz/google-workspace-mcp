@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/state"
@@ -117,12 +118,15 @@ func (t *tokenEnvelope) OAuthToken() *oauth2.Token {
 }
 
 type persistingTokenSource struct {
+	mu       sync.Mutex
 	source   oauth2.TokenSource
 	path     string
 	template tokenEnvelope
 }
 
 func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	token, err := s.source.Token()
 	if err != nil {
 		return nil, err
@@ -140,6 +144,9 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 	if !token.Expiry.IsZero() {
 		payload.Expiry = token.Expiry.UTC().Format(time.RFC3339)
 	}
+	if tokenEnvelopeMatches(s.template, payload) {
+		return token, nil
+	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return token, fmt.Errorf("encode refreshed OAuth token: %w", err)
@@ -149,13 +156,27 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 	// usable in memory when persistence is temporarily unavailable. A newly
 	// issued refresh token is different because losing it can strand the
 	// account, so that failure remains fatal.
+	persisted := false
 	if err := writePrivateFile(s.path, append(data, '\n')); err != nil {
 		if token.RefreshToken != "" && token.RefreshToken != s.template.RefreshToken {
 			return token, fmt.Errorf("persist refreshed OAuth token: %w", err)
 		}
 		slog.Warn("could not persist refreshed OAuth token; continuing with in-memory token", "path", s.path, "error", err)
+	} else {
+		persisted = true
+	}
+	if persisted {
+		s.template = payload
 	}
 	return token, nil
+}
+
+func tokenEnvelopeMatches(left, right tokenEnvelope) bool {
+	return left.AccessToken == right.AccessToken &&
+		left.AccessTokenAlias == right.AccessTokenAlias &&
+		left.TokenType == right.TokenType &&
+		left.RefreshToken == right.RefreshToken &&
+		left.Expiry == right.Expiry
 }
 
 func firstNonEmpty(values ...string) string {
