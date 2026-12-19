@@ -132,7 +132,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          notes_file="docs/releases/${RELEASE_TAG}.md"
+          test -f "$notes_file"
           gh release create "${RELEASE_TAG}" dist/* \
             --verify-tag \
             --title "Google Workspace MCP ${RELEASE_TAG}" \
-            --generate-notes
+            --notes-file "$notes_file"

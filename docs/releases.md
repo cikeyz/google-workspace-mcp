@@ -3,6 +3,12 @@
 The repository uses semantic version tags. The supported release line is
 currently `v3.0.0`.
 
+## Release history
+
+| Version | Development date | Milestone | Source | Artifacts |
+|---|---|---|---|---|
+| [v3.0.0](releases/v3.0.0.md) | 2026-12-19 | Native Go runtime, dual local transports, hosted MCP routing, and local REST fallback | `v3.0.0` (`f17e80f`) | Windows, Linux, and macOS archives with SHA-256 files (published 2026-12-19) |
+
 ## Version sources
 
 - `internal/version/version.go` is the runtime default.
@@ -17,7 +23,7 @@ injects the tag version into the binary with `-ldflags`.
 
 ## Publish a release
 
-1. Update the version sources, README, CHANGELOG, and release notes.
+1. Update the version sources, README, CHANGELOG, and the version-specific file under `docs/releases/`.
 2. Run the repository checks from the pull request template.
 3. Merge the release pull request into `master`.
 4. Create an annotated tag in the form `vMAJOR.MINOR.PATCH` on the merge
@@ -37,7 +43,7 @@ The tag workflow builds these targets:
 - macOS arm64
 
 Each archive is published with a matching SHA-256 checksum file. The workflow creates the
-GitHub Release from the tag and generates release notes from merged changes.
+GitHub Release from the tag using the checked-in version-specific release note file.
 
 ## Release verification
 
