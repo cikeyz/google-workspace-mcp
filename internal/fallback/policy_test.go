@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net"
 	"testing"
+
+	"github.com/cikeyz/google-workspace-mcp/internal/hosted"
 )
 
 func TestClassifyHTTPAndRPC(t *testing.T) {
@@ -41,6 +43,17 @@ func TestClassifyTransport(t *testing.T) {
 	}
 	if !errors.Is(got, context.DeadlineExceeded) {
 		t.Fatal("transport cause was not retained")
+	}
+}
+
+func TestClassifyHostedErrors(t *testing.T) {
+	httpErr := &hosted.HTTPError{StatusCode: 403, Status: "403 Forbidden", Body: "quota policy exceeded"}
+	if got := Classify(httpErr); got.Kind != QuotaRatePolicy {
+		t.Fatalf("hosted HTTP classification = %q", got.Kind)
+	}
+	rpcErr := &hosted.RPCError{ErrorObject: hosted.ErrorObject{Code: -32601, Message: "method not found"}}
+	if got := Classify(rpcErr); got.Kind != UnsupportedCapability {
+		t.Fatalf("hosted RPC classification = %q", got.Kind)
 	}
 }
 

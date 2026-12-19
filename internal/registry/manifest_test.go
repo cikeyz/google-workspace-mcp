@@ -188,6 +188,30 @@ func TestLookupHelpersAndHardeningInvariants(t *testing.T) {
 	}
 }
 
+func TestInputSchemaNormalizesPythonUnions(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, ok := m.ToolByName("google_sheets_metadata")
+	if !ok {
+		t.Fatal("metadata tool missing")
+	}
+	schema := InputSchema(metadata)
+	ranges := schema["properties"].(map[string]any)["ranges"].(map[string]any)
+	if ranges["type"] != "array" {
+		t.Fatalf("ranges type = %#v", ranges["type"])
+	}
+	tasks, ok := m.ToolByName("google_tasks_list")
+	if !ok {
+		t.Fatal("tasks tool missing")
+	}
+	showCompleted := InputSchema(tasks)["properties"].(map[string]any)["show_completed"].(map[string]any)
+	if showCompleted["type"] != "boolean" {
+		t.Fatalf("show_completed type = %#v", showCompleted["type"])
+	}
+}
+
 func TestManifestDeterminismAgainstPythonSource(t *testing.T) {
 	raw := RawManifestJSON()
 	if bytes.Contains(raw, []byte("\r\n")) {

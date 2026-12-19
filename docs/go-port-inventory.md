@@ -11,13 +11,21 @@ This document records the Python v2.6 compatibility surface, the documented GA h
 - Legacy tools: `90` across `14` service groups (`38` staged writes, `28` with commit revalidation)
 - Legacy prompts: `4` (`find_anything`, `prep_meeting_brief`, `summarize_thread`, `triage_inbox`)
 - Legacy tools with GA hosted overlap: `53` covering `55` GA hosted tools
-- Documented GA hosted inventory: `101` tools across `9` GA products (`100` in scope, `45` unique hosted-only capabilities to add later, `1` excluded org-directory tool)
+- Documented GA hosted inventory: `101` tools across `9` GA products (`100` in scope, `45` unique hosted-only capabilities registered by the Go server, `1` excluded org-directory tool)
 
 ## Verification Boundary
 
 All legacy tool and prompt entries are extracted directly from the checked-out Python v2.6 `server.py` AST. All hosted Google Workspace MCP product endpoints, tool counts, and endpoint availability (`/mcp/v1` vs `/mcp/v1self`) are grounded in official Google developer documentation (`documents/developers.google.com/workspace/guides/mcp-server-tools` and `documents/developers.google.com/workspace/guides/configure-mcp-servers`).
 
 This manifest makes no claim of live hosted MCP runtime access. Live hosted protocol negotiation, OAuth scope behavior, elicitation handling, and `tools/list` discovery remain separate runtime verification gates (`hosted_boundary.verification_status = "documented_only"`).
+
+## Current Go implementation status
+
+The Go server currently registers all `90` legacy tools, all `4` prompts, and the `45` user-level hosted-only capability names from this manifest. Hosted-only tools use the documented upstream name and a generic object schema until live `tools/list` discovery supplies the authoritative hosted schema.
+
+Read-only legacy calls use hosted MCP first when a configured equivalent exists. The local REST dispatcher handles hosted gaps and retries read-only transport failures before falling back. Quota fallback remains disabled unless `GOOGLE_WORKSPACE_MCP_QUOTA_REST_FALLBACK=true` is set. Every legacy mutation is staged, and the current port returns an explicit unsupported commit envelope until its concrete REST or hosted apply and revalidation handler is implemented. This prevents a generic hosted adapter from issuing a mutation with unverified argument translation.
+
+The following remain explicit implementation gates rather than claimed parity. Concrete staged apply handlers for the `38` legacy writes, local-file download publication, full Drive resumable safety, hosted schema negotiation, and a shared named-pipe daemon with stdio shims are not yet complete. Python remains the rollback implementation.
 
 ## Overlap Policy and Backend Routing
 
@@ -181,7 +189,7 @@ This manifest makes no claim of live hosted MCP runtime access. Live hosted prot
 
 ## Unique Hosted-Only Capabilities to Add Later (45)
 
-These capabilities exist in GA hosted Google Workspace MCP servers, fall within the user-level account boundary, and have no existing legacy `google_*` tool. They will be added later under the stable `google_<product>_<action>` names below once hosted protocol adaptation and live verification pass.
+These capabilities exist in GA hosted Google Workspace MCP servers, fall within the user-level account boundary, and have no existing legacy `google_*` tool. The Go server registers them under the stable `google_<product>_<action>` names below. Their authoritative hosted schemas still require live `tools/list` verification.
 
 | Proposed Name | Product | Upstream Hosted Tool | Mutability | Endpoints | Notes |
 |---|---|---|---|---|---|

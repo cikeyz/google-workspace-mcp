@@ -5078,7 +5078,7 @@
       "title": "Get Presentation",
       "service": "slides",
       "source_line": 2409,
-      "summary": "Read a Google Slides presentation: title, revision, slide count, and per-slide detail —",
+      "summary": "Read a Google Slides presentation: title, revision, slide count, and per-slide detail \u2014",
       "mutability": "read",
       "annotations": {
         "read_only": true,

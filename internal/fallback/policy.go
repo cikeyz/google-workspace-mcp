@@ -72,9 +72,28 @@ func Classify(err error) *BackendError {
 		}
 		return &BackendError{Kind: kind, Code: rpc.Code, Message: rpc.Message, Err: err}
 	}
+	var hostedRPC interface {
+		RPCCode() int
+		RPCMessage() string
+	}
+	if errors.As(err, &hostedRPC) {
+		code := hostedRPC.RPCCode()
+		kind := Protocol
+		switch code {
+		case -32601:
+			kind = UnsupportedCapability
+		case -32602:
+			kind = Argument
+		}
+		return &BackendError{Kind: kind, Code: code, Message: hostedRPC.RPCMessage(), Err: err}
+	}
 	var elicitation *ElicitationError
 	if errors.As(err, &elicitation) {
 		return &BackendError{Kind: Elicitation, Message: elicitation.Error(), Err: err}
+	}
+	var hostedElicitation interface{ ElicitationMessage() string }
+	if errors.As(err, &hostedElicitation) {
+		return &BackendError{Kind: Elicitation, Message: hostedElicitation.ElicitationMessage(), Err: err}
 	}
 	var he interface{ HTTPStatusCode() int }
 	if errors.As(err, &he) {
@@ -154,6 +173,12 @@ func (e *HTTPStatusError) Error() string {
 }
 func (e *HTTPStatusError) HTTPStatusCode() int  { return e.StatusCode }
 func (e *HTTPStatusError) StatusCodeValue() int { return e.StatusCode }
+func (e *HTTPStatusError) RetryAfterDuration() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.RetryAfter
+}
 
 type RPCError struct {
 	Code    int

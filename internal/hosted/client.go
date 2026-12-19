@@ -79,14 +79,24 @@ type HTTPError struct {
 	RetryAfter time.Duration
 }
 
-func (e *HTTPError) Error() string                     { return fmt.Sprintf("hosted MCP HTTP %s", e.Status) }
+func (e *HTTPError) Error() string {
+	if e == nil {
+		return "hosted MCP HTTP error"
+	}
+	if e.Body == "" {
+		return fmt.Sprintf("hosted MCP HTTP %s", e.Status)
+	}
+	return fmt.Sprintf("hosted MCP HTTP %s: %s", e.Status, e.Body)
+}
 func (e *HTTPError) HTTPStatusCode() int               { return e.StatusCode }
 func (e *HTTPError) StatusCodeValue() int              { return e.StatusCode }
 func (e *HTTPError) RetryAfterDuration() time.Duration { return e.RetryAfter }
 
 type RPCError struct{ ErrorObject }
 
-func (e *RPCError) Error() string { return fmt.Sprintf("hosted MCP RPC %d: %s", e.Code, e.Message) }
+func (e *RPCError) Error() string      { return fmt.Sprintf("hosted MCP RPC %d: %s", e.Code, e.Message) }
+func (e *RPCError) RPCCode() int       { return e.Code }
+func (e *RPCError) RPCMessage() string { return e.Message }
 
 type TransportError struct{ Err error }
 
@@ -95,8 +105,9 @@ func (e *TransportError) Unwrap() error { return e.Err }
 
 type ElicitationError struct{ Err error }
 
-func (e *ElicitationError) Error() string { return "hosted MCP elicitation: " + e.Err.Error() }
-func (e *ElicitationError) Unwrap() error { return e.Err }
+func (e *ElicitationError) Error() string              { return "hosted MCP elicitation: " + e.Err.Error() }
+func (e *ElicitationError) Unwrap() error              { return e.Err }
+func (e *ElicitationError) ElicitationMessage() string { return e.Error() }
 
 type Client struct {
 	Endpoint        string
@@ -197,7 +208,13 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 	if err := json.Unmarshal(body, &result); err != nil {
 		return Response{}, &TransportError{Err: fmt.Errorf("decode hosted MCP response: %w", err)}
 	}
-	result.Provenance = Provenance{Backend: "hosted_mcp", UpstreamTool: method, EndpointMode: "stateless"}
+	upstreamTool := method
+	if object, ok := requestParams.(map[string]any); ok {
+		if name, ok := object["name"].(string); ok && name != "" {
+			upstreamTool = name
+		}
+	}
+	result.Provenance = Provenance{Backend: "hosted_mcp", UpstreamTool: upstreamTool, EndpointMode: "stateless"}
 	if result.Error != nil {
 		return result, &RPCError{ErrorObject: *result.Error}
 	}
@@ -205,9 +222,12 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 }
 
 func withMetadata(method string, params any, metadata RequestMetadata) any {
-	object, ok := params.(map[string]any)
-	if !ok || object == nil {
-		object = map[string]any{}
+	input, ok := params.(map[string]any)
+	object := make(map[string]any, len(input)+1)
+	if ok {
+		for key, value := range input {
+			object[key] = value
+		}
 	}
 	if method == "initialize" {
 		object["protocolVersion"] = metadata.ProtocolVersion
@@ -222,7 +242,7 @@ func parseRetryAfter(value string) time.Duration {
 	if value == "" {
 		return 0
 	}
-	if seconds, err := time.ParseDuration(strings.TrimSpace(value) + "s"); err == nil {
+	if seconds, err := time.ParseDuration(strings.TrimSpace(value) + "s"); err == nil && seconds >= 0 {
 		return seconds
 	}
 	if at, err := http.ParseTime(value); err == nil {

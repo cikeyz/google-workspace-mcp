@@ -8,36 +8,79 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/cikeyz/google-workspace-mcp/internal/auth"
+	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
+	"github.com/cikeyz/google-workspace-mcp/internal/services"
 	"github.com/cikeyz/google-workspace-mcp/internal/staging"
+	"github.com/cikeyz/google-workspace-mcp/internal/state"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const Version = "0.1.0"
 
 type Server struct {
-	MCP    *mcp.Server
-	Staged *staging.Manager
+	MCP        *mcp.Server
+	Staged     *staging.Manager
+	Dispatcher *services.Dispatcher
+	AuthError  string
+	AuthCheck  func(context.Context) error
 }
 
 func New() *Server {
-	return NewWithManager(staging.New(staging.DefaultTTL, staging.DefaultCapacity))
+	dispatcher, authErr, authCheck := defaultDispatcher()
+	paths := state.Resolve(os.Args[0])
+	server := NewWithManagerAndDispatcher(staging.NewWithAudit(staging.DefaultTTL, staging.DefaultCapacity, paths.AuditLog), dispatcher, authErr)
+	server.AuthCheck = authCheck
+	return server
 }
 
 func NewWithManager(manager *staging.Manager) *Server {
+	dispatcher, authErr, authCheck := defaultDispatcher()
+	server := NewWithManagerAndDispatcher(manager, dispatcher, authErr)
+	server.AuthCheck = authCheck
+	return server
+}
+
+func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.Dispatcher, authErr error) *Server {
 	if manager == nil {
 		manager = staging.New(staging.DefaultTTL, staging.DefaultCapacity)
 	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	mcpServer := mcp.NewServer(
 		&mcp.Implementation{Name: "google-workspace", Version: Version},
 		&mcp.ServerOptions{
 			Instructions: "Google Workspace staged writes. Reads may run immediately. Mutations are staged for review and commit.",
-			Logger:       slog.New(slog.NewTextHandler(os.Stderr, nil)),
+			Logger:       logger,
 		},
 	)
-	server := &Server{MCP: mcpServer, Staged: manager}
+	server := &Server{MCP: mcpServer, Staged: manager, Dispatcher: dispatcher}
+	if authErr != nil {
+		server.AuthError = authErr.Error()
+	}
 	addStagingTools(server)
 	addPrompts(mcpServer)
+	if err := addManifestTools(server, dispatcher); err != nil {
+		logger.Error("registering compatibility manifest", "error", err)
+	}
+	if err := addHostedOnlyTools(server, dispatcher); err != nil {
+		logger.Error("registering hosted-only tools", "error", err)
+	}
 	return server
+}
+
+func defaultDispatcher() (*services.Dispatcher, error, func(context.Context) error) {
+	paths := state.Resolve(os.Args[0])
+	source, err := auth.LoadTokenSource(context.Background(), paths)
+	if err != nil {
+		return nil, err, nil
+	}
+	httpClient := auth.HTTPClient(context.Background(), source)
+	client := googleapi.New(httpClient)
+	client.UserAgent = "google-workspace-mcp-go/" + Version
+	return services.NewWithHosted(client, services.NewHostedRouter(httpClient, nil)), nil, func(ctx context.Context) error {
+		_, err := source.Token()
+		return err
+	}
 }
 
 type emptyInput struct{}
@@ -49,14 +92,18 @@ type operationIDInput struct {
 func addStagingTools(server *Server) {
 	mcp.AddTool(server.MCP, &mcp.Tool{
 		Name:        "google_write_list_staged",
+		Title:       "List Staged Writes",
 		Description: "List all staged Google Workspace writes in review order. Expired operations are removed.",
-	}, func(context.Context, *mcp.CallToolRequest, emptyInput) (*mcp.CallToolResult, staging.ListEnvelope, error) {
-		return nil, server.Staged.List(), nil
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPointer(false)},
+	}, func(context.Context, *mcp.CallToolRequest, emptyInput) (*mcp.CallToolResult, []staging.ListedOperation, error) {
+		return nil, server.Staged.List().Operations, nil
 	})
 
 	mcp.AddTool(server.MCP, &mcp.Tool{
 		Name:        "google_write_cancel",
+		Title:       "Cancel Staged Write",
 		Description: "Discard a staged Google Workspace write without applying anything.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
 	}, func(_ context.Context, _ *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CancelEnvelope, error) {
 		result, err := server.Staged.Cancel(input.OperationID)
 		return nil, result, err
@@ -64,7 +111,9 @@ func addStagingTools(server *Server) {
 
 	mcp.AddTool(server.MCP, &mcp.Tool{
 		Name:        "google_write_commit",
+		Title:       "Commit Staged Write",
 		Description: "Apply one staged Google Workspace write. Unsupported operations return an explicit structured result.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false, DestructiveHint: boolPointer(true), OpenWorldHint: boolPointer(true)},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CommitEnvelope, error) {
 		result, err := server.Staged.Commit(ctx, input.OperationID)
 		return nil, result, err

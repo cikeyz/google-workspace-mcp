@@ -67,12 +67,28 @@ func (d *Dispatcher) gmailThreadGet(ctx context.Context, args map[string]any) (a
 	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/threads/"+id, url.Values{"format": {"full"}})
 }
 
+func (d *Dispatcher) gmailLabelsList(ctx context.Context, _ map[string]any) (any, error) {
+	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/labels", nil)
+}
+
+func (d *Dispatcher) gmailSearchThreads(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{}
+	queryString(query, "q", stringArg(args, "query", ""))
+	queryString(query, "labelIds", stringArg(args, "label_ids", ""))
+	queryInt(query, "maxResults", intArg(args, "max_results", 10))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/threads", query)
+}
+
 func (d *Dispatcher) calendarList(ctx context.Context, args map[string]any) (any, error) {
 	query := url.Values{}
 	queryInt(query, "maxResults", intArg(args, "max_results", 25))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	queryString(query, "timeMin", stringArg(args, "start", ""))
 	queryString(query, "timeMax", stringArg(args, "end", ""))
+	queryString(query, "q", stringArg(args, "q", stringArg(args, "query", "")))
+	queryString(query, "timeZone", stringArg(args, "time_zone", ""))
+	queryString(query, "fields", stringArg(args, "fields", ""))
 	query.Set("singleEvents", "true")
 	query.Set("orderBy", "startTime")
 	calendarID := url.PathEscape(stringArg(args, "calendar_id", "primary"))
@@ -111,4 +127,23 @@ func (d *Dispatcher) calendarFreeBusy(ctx context.Context, args map[string]any) 
 		return nil, err
 	}
 	return result, nil
+}
+
+func (d *Dispatcher) calendarListCalendars(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{}
+	queryInt(query, "maxResults", intArg(args, "max_results", 50))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.get(ctx, "/calendar/v3/users/me/calendarList", query)
+}
+
+func (d *Dispatcher) calendarSearchEvents(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{"singleEvents": {"true"}, "orderBy": {"startTime"}}
+	queryString(query, "q", stringArg(args, "q", stringArg(args, "query", "")))
+	queryString(query, "timeMin", stringArg(args, "start", ""))
+	queryString(query, "timeMax", stringArg(args, "end", ""))
+	queryString(query, "timeZone", stringArg(args, "time_zone", ""))
+	queryInt(query, "maxResults", intArg(args, "max_results", 25))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	calendarID := url.PathEscape(stringArg(args, "calendar_id", "primary"))
+	return d.get(ctx, "/calendar/v3/calendars/"+calendarID+"/events", query)
 }

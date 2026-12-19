@@ -48,6 +48,46 @@ func TestUnsupportedCommitKeepsOperation(t *testing.T) {
 	}
 }
 
+func TestCronGateRetainsPendingOperation(t *testing.T) {
+	t.Setenv("HERMES_CRON_SESSION", "1")
+	t.Setenv("HERMES_ALLOW_CRON_WRITES", "0")
+	m := New(time.Hour, 2)
+	stage, err := m.Stage(Operation{Tool: "write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := m.Commit(context.Background(), stage.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Applied || result.Error == "" {
+		t.Fatalf("result = %#v", result)
+	}
+	if len(m.List().Operations) != 1 {
+		t.Fatal("cron gate consumed the pending operation")
+	}
+}
+
+func TestRevalidationFailureRetainsPendingOperation(t *testing.T) {
+	m := New(time.Hour, 2)
+	stage, err := m.Stage(Operation{
+		Tool: "write",
+		Revalidate: func(context.Context) error {
+			return errors.New("changed")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := m.Commit(context.Background(), stage.OperationID)
+	if err != nil || result.Applied || result.Error == "" {
+		t.Fatalf("result = %#v, err = %v", result, err)
+	}
+	if len(m.List().Operations) != 1 {
+		t.Fatal("revalidation failure consumed the pending operation")
+	}
+}
+
 func TestListPreservesStageOrderAndClonesReviewData(t *testing.T) {
 	m := New(time.Hour, 3)
 	preview := map[string]any{"nested": map[string]any{"value": "before"}}

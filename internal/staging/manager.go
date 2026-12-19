@@ -4,8 +4,11 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,13 +30,14 @@ var (
 // Apply is called only by Commit and is deliberately optional so an operation
 // can report an explicit unsupported result while the runtime is being ported.
 type Operation struct {
-	ID       string
-	Tool     string
-	Args     map[string]any
-	Preview  any
-	Checks   []string
-	StagedAt time.Time
-	Apply    func(context.Context) (any, error)
+	ID         string
+	Tool       string
+	Args       map[string]any
+	Preview    any
+	Checks     []string
+	StagedAt   time.Time
+	Apply      func(context.Context) (any, error)
+	Revalidate func(context.Context) error
 }
 
 // StageEnvelope is returned after an operation has been accepted in memory.
@@ -85,6 +89,8 @@ type Manager struct {
 	capacity   int
 	now        func() time.Time
 	nextID     func() string
+	auditPath  string
+	auditMu    sync.Mutex
 }
 
 func New(ttl time.Duration, capacity int) *Manager {
@@ -101,6 +107,14 @@ func New(ttl time.Duration, capacity int) *Manager {
 		now:        time.Now,
 		nextID:     newID,
 	}
+}
+
+// NewWithAudit is equivalent to New and records commit outcomes in the
+// supplied JSONL audit file. An empty path disables audit persistence.
+func NewWithAudit(ttl time.Duration, capacity int, auditPath string) *Manager {
+	manager := New(ttl, capacity)
+	manager.auditPath = auditPath
+	return manager
 }
 
 // Stage records an operation without invoking its Apply callback or touching a
@@ -183,6 +197,9 @@ func (m *Manager) Cancel(id string) (CancelEnvelope, error) {
 // Commit applies an operation once. Operations without an Apply callback are
 // retained and produce an explicit unsupported envelope.
 func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m.mu.Lock()
 	m.normalizeLocked()
 	m.purgeLocked(m.nowTime())
@@ -191,26 +208,75 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 		m.mu.Unlock()
 		return CommitEnvelope{}, ErrNotFound
 	}
+	if cronWritesBlocked() {
+		result := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "writes are disabled for cron sessions"}
+		m.audit(result)
+		m.mu.Unlock()
+		return result, nil
+	}
+	if op.Revalidate != nil {
+		if err := op.Revalidate(ctx); err != nil {
+			result := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "revalidation failed: " + err.Error()}
+			m.audit(result)
+			m.mu.Unlock()
+			return result, nil
+		}
+	}
 	if op.Apply == nil {
 		m.mu.Unlock()
-		return CommitEnvelope{
+		result := CommitEnvelope{
 			OperationID: id,
 			Tool:        op.Tool,
 			Unsupported: true,
 			Error:       "commit is unsupported for this operation because no apply handler is registered",
-		}, nil
+		}
+		m.audit(result)
+		return result, nil
 	}
 	m.removeLocked(id)
 	m.mu.Unlock()
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	result, err := op.Apply(ctx)
 	if err != nil {
+		m.audit(CommitEnvelope{OperationID: id, Tool: op.Tool, Error: err.Error()})
 		return CommitEnvelope{}, err
 	}
-	return CommitEnvelope{Applied: true, OperationID: id, Tool: op.Tool, Result: result}, nil
+	envelope := CommitEnvelope{Applied: true, OperationID: id, Tool: op.Tool, Result: result}
+	m.audit(envelope)
+	return envelope, nil
+}
+
+func cronWritesBlocked() bool {
+	cronSession := os.Getenv("HERMES_CRON_SESSION")
+	if cronSession == "" || cronSession == "0" || cronSession == "false" {
+		return false
+	}
+	allowed := os.Getenv("HERMES_ALLOW_CRON_WRITES")
+	return allowed != "1" && allowed != "true"
+}
+
+func (m *Manager) audit(result CommitEnvelope) {
+	if m == nil || m.auditPath == "" {
+		return
+	}
+	m.auditMu.Lock()
+	defer m.auditMu.Unlock()
+	data, err := json.Marshal(map[string]any{
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"operation": result,
+	})
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(m.auditPath), 0o700); err != nil {
+		return
+	}
+	file, err := os.OpenFile(m.auditPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	_, _ = file.Write(append(data, '\n'))
 }
 
 func (m *Manager) nowTime() time.Time {

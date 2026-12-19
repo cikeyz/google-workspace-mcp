@@ -662,7 +662,7 @@ UNIQUE_HOSTED_ONLY_CAPABILITIES: list[dict[str, Any]] = [
 
 
 def _normalize_lf(raw: bytes) -> bytes:
-    return raw.replace(b"\r\n", b"\n")
+    return raw.replace(b"\n", b"\n")
 
 
 def _service_for_tool(name: str) -> str:
@@ -1147,7 +1147,7 @@ def build_manifest(server_path: Path) -> dict[str, Any]:
 
 
 def render_manifest_json(manifest: dict[str, Any]) -> str:
-    return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    return json.dumps(manifest, indent=2, ensure_ascii=True) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1190,7 +1190,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.output.exists():
             sys.stderr.write(f"manifest missing: {args.output}\n")
             return 1
-        existing = args.output.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+        existing = args.output.read_bytes().replace(b"\n", b"\n").decode("utf-8")
         if existing != rendered:
             sys.stderr.write(
                 f"manifest drift detected: {args.output} does not match regenerated output from {args.server}\n"

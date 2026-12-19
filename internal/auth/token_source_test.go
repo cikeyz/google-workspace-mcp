@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -16,7 +17,7 @@ func TestLoadTokenSourceReadsPythonCompatibleFiles(t *testing.T) {
 	if err := os.WriteFile(paths.ClientSecret, []byte(`{"installed":{"client_id":"client-id","client_secret":"client-secret","token_uri":"https://oauth.example/token"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(paths.Token, []byte(`{"token":"access","refresh_token":"refresh","scopes":["scope-a"]}`), 0o600); err != nil {
+	if err := os.WriteFile(paths.Token, []byte(`{"token":"access","refresh_token":"refresh","expiry":"2099-01-01T00:00:00Z","scopes":["scope-a"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	source, err := LoadTokenSource(context.Background(), paths)
@@ -29,6 +30,13 @@ func TestLoadTokenSourceReadsPythonCompatibleFiles(t *testing.T) {
 	}
 	if token.AccessToken != "access" || token.RefreshToken != "refresh" {
 		t.Fatalf("token = %#v", token)
+	}
+	persisted, err := os.ReadFile(paths.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(persisted) || !bytes.Contains(persisted, []byte(`"scope-a"`)) {
+		t.Fatalf("persisted token lost scopes: %s", persisted)
 	}
 }
 

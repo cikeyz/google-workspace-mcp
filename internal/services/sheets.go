@@ -19,9 +19,10 @@ func (d *Dispatcher) sheetsMetadata(ctx context.Context, args map[string]any) (a
 			}
 		}
 	}
-	if boolArg(args, "full", false) {
+	if boolArg(args, "full", false) || boolArg(args, "include_grid_data", false) {
 		query.Set("includeGridData", "true")
 	}
+	queryString(query, "fields", stringArg(args, "fields", ""))
 	return d.getAt(ctx, "https://sheets.googleapis.com", "/v4/spreadsheets/"+id, query)
 }
 
@@ -36,6 +37,8 @@ func (d *Dispatcher) sheetsRead(ctx context.Context, args map[string]any) (any, 
 	}
 	query := url.Values{}
 	queryString(query, "majorDimension", stringArg(args, "major_dimension", "ROWS"))
+	queryString(query, "valueRenderOption", stringArg(args, "value_render_option", ""))
+	queryString(query, "dateTimeRenderOption", stringArg(args, "date_time_render_option", ""))
 	return d.getAt(ctx, "https://sheets.googleapis.com", "/v4/spreadsheets/"+id+"/values/"+url.PathEscape(rangeName), query)
 }
 

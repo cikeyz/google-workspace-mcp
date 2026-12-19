@@ -86,7 +86,7 @@ Drive v3 security and timestamp uploads: [Drive hardening and Cloud Console chec
 ```mermaid
 flowchart LR
   Client[MCP client] --> Stdio[MCP stdio]
-  Stdio --> Tools[90 Workspace tools + 4 prompts]
+  Stdio --> Tools[90 legacy + 45 hosted Workspace tools + 4 prompts]
   Tools --> Stage[Staged-write gate]
   Stage --> Google[Google APIs]
   Tools --> State[(State home)]

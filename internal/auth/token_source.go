@@ -62,7 +62,7 @@ func LoadTokenSource(ctx context.Context, paths state.Paths) (oauth2.TokenSource
 	if config.ClientID == "" || config.ClientSecret == "" || token.RefreshToken == "" {
 		return nil, fmt.Errorf("%w: incomplete OAuth client or refresh token", ErrCredentialsMissing)
 	}
-	return config.TokenSource(ctx, token.OAuthToken()), nil
+	return &persistingTokenSource{source: config.TokenSource(ctx, token.OAuthToken()), path: paths.Token, template: *token}, nil
 }
 
 func readClient(path string) (*oauthClient, error) {
@@ -108,8 +108,50 @@ func readToken(path string) (*tokenEnvelope, error) {
 }
 
 func (t *tokenEnvelope) OAuthToken() *oauth2.Token {
-	expiry, _ := time.Parse(time.RFC3339, strings.TrimSpace(t.Expiry))
+	expiry, err := time.Parse(time.RFC3339, strings.TrimSpace(t.Expiry))
+	if err != nil {
+		expiry = time.Now().UTC().Add(-time.Minute)
+	}
 	return &oauth2.Token{AccessToken: t.AccessToken, TokenType: t.TokenType, RefreshToken: t.RefreshToken, Expiry: expiry}
+}
+
+type persistingTokenSource struct {
+	source   oauth2.TokenSource
+	path     string
+	template tokenEnvelope
+}
+
+func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
+	token, err := s.source.Token()
+	if err != nil {
+		return nil, err
+	}
+	if token == nil {
+		return nil, errors.New("OAuth token source returned an empty token")
+	}
+	payload := s.template
+	payload.AccessToken = token.AccessToken
+	payload.AccessTokenAlias = token.AccessToken
+	payload.TokenType = token.TokenType
+	if token.RefreshToken != "" {
+		payload.RefreshToken = token.RefreshToken
+	}
+	if !token.Expiry.IsZero() {
+		payload.Expiry = token.Expiry.UTC().Format(time.RFC3339)
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
+	if err == nil {
+		temporary := s.path + ".tmp"
+		if err := os.WriteFile(temporary, append(data, '\n'), 0o600); err == nil {
+			if err := os.Rename(temporary, s.path); err != nil {
+				// Windows cannot replace an existing file with os.Rename. Keep
+				// the persistence guarantee as a best-effort private rewrite.
+				_ = os.WriteFile(s.path, append(data, '\n'), 0o600)
+				_ = os.Remove(temporary)
+			}
+		}
+	}
+	return token, nil
 }
 
 func firstNonEmpty(values ...string) string {

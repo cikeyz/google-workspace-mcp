@@ -1,0 +1,72 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/cikeyz/google-workspace-mcp/internal/registry"
+	"github.com/cikeyz/google-workspace-mcp/internal/services"
+	"github.com/cikeyz/google-workspace-mcp/internal/staging"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
+	manifest, err := registry.Load()
+	if err != nil {
+		return err
+	}
+	for _, capability := range manifest.HostedBoundary.UniqueHostedOnlyCapabilities {
+		capability := capability
+		server.MCP.AddTool(&mcp.Tool{
+			Name:        capability.ProposedName,
+			Title:       capability.ProposedName,
+			Description: capability.Notes,
+			InputSchema: map[string]any{"type": "object", "additionalProperties": true},
+		}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return hostedOnlyHandler(ctx, request, server, dispatcher, capability)
+		})
+	}
+	return nil
+}
+
+func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server *Server, dispatcher *services.Dispatcher, capability registry.UniqueHostedCapability) (*mcp.CallToolResult, error) {
+	arguments, err := rawArguments(request)
+	if err != nil {
+		return toolError(fmt.Errorf("%s: %w", capability.ProposedName, err)), nil
+	}
+	if capability.Mutability == "write" {
+		envelope, err := server.Staged.Stage(staging.Operation{
+			Tool:    capability.ProposedName,
+			Args:    arguments,
+			Preview: map[string]any{"tool": capability.ProposedName, "arguments": arguments},
+			Checks:  []string{"hosted capability is staged before commit"},
+		})
+		if err != nil {
+			return toolError(err), nil
+		}
+		return toolResult(envelope), nil
+	}
+	if dispatcher == nil {
+		return toolError(services.ErrUnavailable), nil
+	}
+	result, err := dispatcher.CallHostedCapability(ctx, capability, arguments)
+	if err != nil {
+		return toolError(err), nil
+	}
+	return toolResult(result), nil
+}
+
+func rawArguments(request *mcp.CallToolRequest) (map[string]any, error) {
+	if request == nil || request.Params == nil {
+		return nil, fmt.Errorf("request parameters are required")
+	}
+	arguments := map[string]any{}
+	if len(request.Params.Arguments) == 0 {
+		return arguments, nil
+	}
+	if err := json.Unmarshal(request.Params.Arguments, &arguments); err != nil {
+		return nil, fmt.Errorf("invalid arguments: %w", err)
+	}
+	return arguments, nil
+}

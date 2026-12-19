@@ -1,0 +1,117 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/cikeyz/google-workspace-mcp/internal/registry"
+	"github.com/cikeyz/google-workspace-mcp/internal/services"
+	"github.com/cikeyz/google-workspace-mcp/internal/staging"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// addManifestTools registers every legacy tool descriptor from the v2.6
+// manifest. Specialized staging tools are registered separately and skipped
+// here to avoid duplicate names.
+func addManifestTools(server *Server, dispatcher *services.Dispatcher) error {
+	manifest, err := registry.Load()
+	if err != nil {
+		return err
+	}
+	for _, descriptor := range manifest.LegacyTools {
+		if descriptor.Name == "google_write_list_staged" || descriptor.Name == "google_write_cancel" || descriptor.Name == "google_write_commit" {
+			continue
+		}
+		name := descriptor.Name
+		description := descriptor.Summary
+		if description == "" {
+			description = descriptor.Title
+		}
+		annotations := &mcp.ToolAnnotations{
+			Title:           descriptor.Title,
+			ReadOnlyHint:    descriptor.Annotations.ReadOnly,
+			IdempotentHint:  descriptor.Annotations.Idempotent,
+			DestructiveHint: boolPointer(descriptor.Annotations.Destructive),
+			OpenWorldHint:   boolPointer(descriptor.Annotations.OpenWorld),
+		}
+		server.MCP.AddTool(&mcp.Tool{
+			Name:        name,
+			Title:       descriptor.Title,
+			Description: description,
+			Annotations: annotations,
+			InputSchema: registry.InputSchema(descriptor),
+		}, manifestHandler(descriptor, server, dispatcher))
+	}
+	return nil
+}
+
+func manifestHandler(descriptor registry.LegacyTool, server *Server, dispatcher *services.Dispatcher) mcp.ToolHandler {
+	name := descriptor.Name
+	return func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if request == nil || request.Params == nil {
+			return toolError(fmt.Errorf("%s: request parameters are required", name)), nil
+		}
+		arguments := map[string]any{}
+		if len(request.Params.Arguments) > 0 {
+			if err := json.Unmarshal(request.Params.Arguments, &arguments); err != nil {
+				return toolError(fmt.Errorf("%s: invalid arguments: %w", name, err)), nil
+			}
+		}
+		if name == "google_auth_status" {
+			status := map[string]any{"authenticated": dispatcher != nil, "backend": "google_rest"}
+			if server != nil && server.AuthError != "" {
+				status["authenticated"] = false
+				status["error"] = server.AuthError
+			}
+			if server != nil && server.AuthCheck != nil {
+				if err := server.AuthCheck(ctx); err != nil {
+					status["authenticated"] = false
+					status["error"] = err.Error()
+				}
+			}
+			return toolResult(status), nil
+		}
+		if dispatcher == nil {
+			return toolError(services.ErrUnavailable), nil
+		}
+		if descriptor.Mutability == "write" {
+			envelope, err := server.Staged.Stage(staging.Operation{
+				Tool:    name,
+				Args:    arguments,
+				Preview: map[string]any{"tool": name, "arguments": arguments},
+				Checks:  []string{"no remote mutation performed", "commit handler pending for this Go port"},
+			})
+			if err != nil {
+				return toolError(err), nil
+			}
+			return toolResult(envelope), nil
+		}
+		result, err := dispatcher.Call(ctx, name, arguments)
+		if err != nil {
+			return toolError(err), nil
+		}
+		return toolResult(result), nil
+	}
+}
+
+func toolResult(value any) *mcp.CallToolResult {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return toolError(err)
+	}
+	return &mcp.CallToolResult{
+		Content:           []mcp.Content{&mcp.TextContent{Text: string(data)}},
+		StructuredContent: value,
+	}
+}
+
+func toolError(err error) *mcp.CallToolResult {
+	message := "tool failed"
+	if err != nil {
+		message = err.Error()
+	}
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
+}
+
+func boolPointer(value bool) *bool { return &value }
