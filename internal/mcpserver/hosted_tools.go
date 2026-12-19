@@ -24,10 +24,20 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 				inputSchema = discovered
 			}
 		}
+		readOnly := capability.Mutability != "write"
+		destructive := capability.Mutability == "write"
+		openWorld := true
 		server.MCP.AddTool(&mcp.Tool{
 			Name:        capability.ProposedName,
 			Title:       capability.ProposedName,
 			Description: capability.Notes,
+			Annotations: &mcp.ToolAnnotations{
+				Title:           capability.ProposedName,
+				ReadOnlyHint:    readOnly,
+				IdempotentHint:  readOnly,
+				DestructiveHint: &destructive,
+				OpenWorldHint:   &openWorld,
+			},
 			InputSchema: inputSchema,
 		}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return hostedOnlyHandler(ctx, request, server, dispatcher, capability)

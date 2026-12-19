@@ -20,8 +20,12 @@ jobs:
           cache: true
       - name: Test
         run: go test -count=1 ./...
+      - name: Race test
+        run: go test -race -count=1 ./...
       - name: Vet
         run: go vet ./...
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: Build
         run: go build -o bin/google-workspace ./cmd/google-workspace
       - name: Check formatting
@@ -33,4 +37,4 @@ jobs:
         shell: bash
         run: >
           ! grep -rEn "GOCSPX-|AIza[0-9A-Za-z_-]{10,}|ya29\.|4/0[A-Za-z0-9_-]{10,}|xox[bap]-" .
-          --exclude-dir=.git --exclude=ci.yml --exclude=go-ci.yml
+          --exclude-dir=.git --exclude=ci.yml

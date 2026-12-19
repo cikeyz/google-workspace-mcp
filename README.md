@@ -31,7 +31,7 @@
 </p>
 
 > [!NOTE]
-> v3.0.1 is the current native Go release. It removes the retired Python deployment,
+> v3.0.1 is the prepared native Go release. It removes the retired Python deployment,
 > keeps the existing Workspace tool names, and adds Streamable HTTP daemon and
 > stdio shim transports for local and VPS use.
 >
@@ -310,8 +310,8 @@ an authenticated state home and should be run against an isolated fixture.
 
 ## Releases
 
-The current release is [v3.0.1](https://github.com/cikeyz/google-workspace-mcp/releases/tag/v3.0.1).
-It is a breaking runtime release because the supported implementation is now
+The prepared release is [v3.0.1](docs/releases/v3.0.1.md). It has not been
+published as a GitHub Release yet. It is a breaking runtime release because the supported implementation is now
 the Go binary. The public tool names, OAuth state layout, and staged-write
 contract remain compatible. Stdio remains available, and Streamable HTTP is
 added for shared local and VPS deployments.

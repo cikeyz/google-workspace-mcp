@@ -11,6 +11,9 @@ func TestInputSchemaPreservesLegacyParameters(t *testing.T) {
 	if got := properties["range_"].(map[string]any)["type"]; got != "string" {
 		t.Fatalf("range_ type = %#v", got)
 	}
+	if got := properties["range_"].(map[string]any)["description"]; got != "Range string value." {
+		t.Fatalf("range_ description = %#v", got)
+	}
 	if got := properties["full"].(map[string]any)["default"]; got != false {
 		t.Fatalf("full default = %#v", got)
 	}

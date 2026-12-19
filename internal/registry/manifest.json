@@ -919,7 +919,7 @@
       "title": "Commit Staged Write",
       "service": "write_control",
       "source_line": 440,
-      "summary": "APPLY a staged Google Workspace write operation. Single-use: after commit the",
+      "summary": "Apply a staged Google Workspace write operation. The operation is single-use and is removed after a successful commit.",
       "mutability": "control",
       "annotations": {
         "read_only": false,
@@ -1075,7 +1075,7 @@
       "title": "Get Conditional Formats",
       "service": "sheets",
       "source_line": 2871,
-      "summary": "List conditional-format rules per tab of a spreadsheet (promotes the",
+      "summary": "List conditional-format rules for each tab of a spreadsheet.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -1236,7 +1236,7 @@
           "name": "inherit_from_before",
           "type": "bool",
           "required": false,
-          "default": true
+          "default": false
         }
       ],
       "routing": {
@@ -1262,7 +1262,7 @@
       "title": "Get Spreadsheet Metadata",
       "service": "sheets",
       "source_line": 514,
-      "summary": "Get a spreadsheet's full metadata: title, all sheet tabs with sheetId, index,",
+      "summary": "Get a spreadsheet's full metadata, including its title and sheet tabs with IDs and indexes.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3351,7 +3351,7 @@
       "title": "Read Doc",
       "service": "docs",
       "source_line": 1911,
-      "summary": "Read a Google Doc: title, revisionId, and the extracted text (all tabs, paragraphs,",
+      "summary": "Read a Google Doc's title, revision ID, and extracted text from its tabs and paragraphs.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3518,7 +3518,7 @@
       "title": "List Forms",
       "service": "forms",
       "source_line": 2000,
-      "summary": "List Google Forms in Drive. Returns an envelope {items, next_page_token, has_more,",
+      "summary": "List Google Forms in Drive with the standard items and cursor pagination envelope.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3570,7 +3570,7 @@
       "title": "Read Form Responses",
       "service": "forms",
       "source_line": 2054,
-      "summary": "Read submitted responses of a Google Form. Returns an envelope {items,",
+      "summary": "Read submitted responses of a Google Form with the standard items envelope.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3677,7 +3677,7 @@
       "title": "Get Gmail Message",
       "service": "gmail",
       "source_line": 2196,
-      "summary": "Read one Gmail message: ALL headers, labels, snippet, internalDate, sizeEstimate,",
+      "summary": "Read one Gmail message with headers, labels, snippet, internal date, and size metadata.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3743,7 +3743,7 @@
       "title": "List Gmail Labels",
       "service": "gmail",
       "source_line": 3084,
-      "summary": "List Gmail labels (id, name, type). Label IDs are the input to",
+      "summary": "List Gmail labels with their IDs, names, and types. Use the IDs for label mutations.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3785,7 +3785,7 @@
       "title": "Modify Gmail Labels (staged)",
       "service": "gmail",
       "source_line": 3094,
-      "summary": "STAGED write: add/remove Gmail labels on one message (comma-separated label IDs,",
+      "summary": "Staged write to add or remove comma-separated Gmail label IDs on one message.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -3922,7 +3922,7 @@
       "title": "Search Gmail Threads",
       "service": "gmail",
       "source_line": 3137,
-      "summary": "Search Gmail at thread level (read-only). query = Gmail search syntax;",
+      "summary": "Search Gmail at thread level using Gmail search syntax.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -4737,7 +4737,7 @@
       "title": "Suggest Meeting Time",
       "service": "calendar",
       "source_line": 3392,
-      "summary": "Suggest free slots (read-only compute over freebusy). time_min/max ISO 8601,",
+      "summary": "Suggest free calendar slots using read-only free-busy computation and ISO 8601 bounds.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -4801,7 +4801,7 @@
       "title": "List Contacts",
       "service": "people",
       "source_line": 2354,
-      "summary": "List the user's Google contacts. Returns an envelope {items, next_page_token,",
+      "summary": "List the user's Google contacts with the standard items and cursor pagination envelope.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -4984,7 +4984,7 @@
       "title": "Search Contacts (server-side)",
       "service": "people",
       "source_line": 3536,
-      "summary": "Server-side contact search (read-only, prefix match on names, emails, phones,",
+      "summary": "Search contacts server-side with read-only prefix matching across names, emails, and phones.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -5471,7 +5471,7 @@
       "title": "List Task Lists",
       "service": "tasks",
       "source_line": 2487,
-      "summary": "List the user's task lists. Returns an envelope {items, next_page_token, has_more,",
+      "summary": "List the user's task lists with the standard items and cursor pagination envelope.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -5650,7 +5650,7 @@
       "title": "Mark Chat Unread (staged)",
       "service": "chat",
       "source_line": 3487,
-      "summary": "STAGED write: mark a Chat space as unread (restores your unread badge from the",
+      "summary": "Staged write to mark a Chat space as unread and restore its unread badge.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -5959,7 +5959,7 @@
       "title": "List Chat Spaces",
       "service": "chat",
       "source_line": 2622,
-      "summary": "List Google Chat spaces the user belongs to. Returns an envelope {items,",
+      "summary": "List Google Chat spaces the user belongs to with the standard items envelope.",
       "mutability": "read",
       "annotations": {
         "read_only": true,

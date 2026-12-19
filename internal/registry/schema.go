@@ -11,7 +11,7 @@ func InputSchema(tool LegacyTool) map[string]any {
 	for _, parameter := range tool.Parameters {
 		properties[parameter.Name] = map[string]any{
 			"type":        jsonType(parameter.Type),
-			"description": parameter.Type,
+			"description": parameterDescription(parameter),
 		}
 		if parameter.Default != nil {
 			properties[parameter.Name].(map[string]any)["default"] = parameter.Default
@@ -25,6 +25,31 @@ func InputSchema(tool LegacyTool) map[string]any {
 		schema["required"] = required
 	}
 	return schema
+}
+
+func parameterDescription(parameter ParameterSpec) string {
+	name := strings.ReplaceAll(parameter.Name, "_", " ")
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "parameter"
+	}
+	label := strings.ToUpper(name[:1]) + name[1:]
+	switch jsonType(parameter.Type) {
+	case "string":
+		return label + " string value."
+	case "integer":
+		return label + " whole-number value."
+	case "number":
+		return label + " numeric value."
+	case "boolean":
+		return label + " flag."
+	case "array":
+		return label + " list of values."
+	case "object":
+		return label + " structured value."
+	default:
+		return label + " value."
+	}
 }
 
 func jsonType(typeName string) string {

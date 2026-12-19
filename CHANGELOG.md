@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Restored Sheets safety defaults and acknowledgement gates, hardened malformed
+  input handling, restored Google-native Drive exports, and normalized hosted
+  pagination envelopes.
+- Added regression coverage for hosted result shapes, Drive slicing, Sheets
+  formula protection, Gmail label mutations, and handler panic isolation.
+- Added race-detector and `govulncheck` jobs to continuous integration so the
+  release record is backed by repeatable automation.
 - Hardened hosted read routing with legacy-to-hosted argument translation and
   legacy list-result normalization. Protocol failures now fail closed as
   documented, while transport retries use bounded backoff and `Retry-After`.
@@ -24,9 +31,9 @@
 
 - Pinned the supported toolchain to Go 1.27.5, which includes fixes for the
   standard-library vulnerabilities reported against Go 1.27.0.
-- Added race-detector and `govulncheck` results to the release validation record.
-- Enabled and verified the documented Google-hosted MCP APIs for the live
-  authenticated canary without changing Workspace data.
+- Added race-detector and `govulncheck` checks to the release validation record.
+- Documented the authenticated hosted MCP read-only canary as operator-run
+  evidence. The checked-in manifest remains conservative about live verification.
 
 ## v3.0.0 (2026-12-19) - native Go runtime
 
