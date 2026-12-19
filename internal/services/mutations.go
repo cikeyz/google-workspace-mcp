@@ -439,7 +439,8 @@ func (d *Dispatcher) driveReplaceContent(ctx context.Context, args map[string]an
 		return nil, fmt.Errorf("open local_path: %w", err)
 	}
 	defer source.file.Close()
-	result, err := d.API.ResumableUploadReader(ctx, http.MethodPatch, "https://www.googleapis.com/upload/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "keepRevisionForever": {boolString(args, "keep_revision_forever", false)}}, map[string]any{}, "application/octet-stream", source.file, source.size)
+	contentType := uploadMIMEType(stringArg(args, "name", stringArg(args, "local_path", "")))
+	result, err := d.API.ResumableUploadReader(ctx, http.MethodPatch, "https://www.googleapis.com/upload/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "keepRevisionForever": {boolString(args, "keep_revision_forever", false)}, "fields": {"*"}}, map[string]any{}, contentType, source.file, source.size)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +554,9 @@ func (d *Dispatcher) driveUpload(ctx context.Context, args map[string]any) (any,
 		return nil, fmt.Errorf("open local_path: %w", err)
 	}
 	defer source.file.Close()
-	metadata := map[string]any{"name": stringArg(args, "name", filepath.Base(path)), "mimeType": "application/octet-stream"}
+	name := stringArg(args, "name", filepath.Base(path))
+	contentType := uploadMIMEType(name)
+	metadata := map[string]any{"name": name, "mimeType": contentType}
 	if metadata["name"] == "" {
 		metadata["name"] = "untitled"
 	}
@@ -564,7 +567,7 @@ func (d *Dispatcher) driveUpload(ctx context.Context, args map[string]any) (any,
 		metadata["parents"] = []string{parent}
 	}
 	addDriveTimes(metadata, args)
-	result, err := d.API.ResumableUploadReader(ctx, http.MethodPost, "https://www.googleapis.com/upload/drive/v3/files", url.Values{"supportsAllDrives": {"true"}, "fields": {"*"}}, metadata, "application/octet-stream", source.file, source.size)
+	result, err := d.API.ResumableUploadReader(ctx, http.MethodPost, "https://www.googleapis.com/upload/drive/v3/files", url.Values{"supportsAllDrives": {"true"}, "fields": {"*"}}, metadata, contentType, source.file, source.size)
 	if err != nil {
 		return nil, err
 	}
@@ -577,6 +580,13 @@ func (d *Dispatcher) driveUpload(ctx context.Context, args map[string]any) (any,
 	result["sha256"] = hex.EncodeToString(source.digest[:])
 	result["size"] = source.size
 	return result, nil
+}
+
+func uploadMIMEType(name string) string {
+	if value := mime.TypeByExtension(strings.ToLower(filepath.Ext(name))); value != "" {
+		return value
+	}
+	return "application/octet-stream"
 }
 
 func (d *Dispatcher) driveMultipart(ctx context.Context, fileID string, args map[string]any, data []byte, mimeType string) (any, error) {

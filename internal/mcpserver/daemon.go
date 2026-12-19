@@ -31,7 +31,12 @@ const (
 func (s *Server) HTTPHandler() http.Handler {
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return s.MCP
-	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	}, &mcp.StreamableHTTPOptions{
+		Stateless:                    true,
+		JSONResponse:                 true,
+		PropagateRequestCancellation: true,
+		MaxRequestBodyBytes:          32 << 20,
+	})
 }
 
 // RunDaemon serves the shared per-user server on a loopback listener. The
@@ -116,9 +121,9 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 	if input == nil || output == nil {
 		return errors.New("stdio input and output are required")
 	}
-	httpClient := &http.Client{}
+	httpClient := &http.Client{Timeout: 60 * time.Second}
 	scanner := bufio.NewScanner(input)
-	scanner.Buffer(make([]byte, 4096), 8<<20)
+	scanner.Buffer(make([]byte, 4096), 32<<20)
 	var sessionID string
 	var negotiatedVersion string
 	for scanner.Scan() {
@@ -149,7 +154,7 @@ func RunStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 		if value := response.Header.Get("MCP-Session-Id"); value != "" {
 			sessionID = value
 		}
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 32<<20))
 		_ = response.Body.Close()
 		if readErr != nil {
 			return readErr

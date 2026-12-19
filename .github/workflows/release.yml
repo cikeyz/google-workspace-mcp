@@ -134,7 +134,14 @@ jobs:
           set -euo pipefail
           notes_file="docs/releases/${RELEASE_TAG}.md"
           test -f "$notes_file"
-          gh release create "${RELEASE_TAG}" dist/* \
-            --verify-tag \
-            --title "Google Workspace MCP ${RELEASE_TAG}" \
-            --notes-file "$notes_file"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release edit "${RELEASE_TAG}" \
+              --title "Google Workspace MCP ${RELEASE_TAG}" \
+              --notes-file "$notes_file"
+            gh release upload "${RELEASE_TAG}" dist/* --clobber
+          else
+            gh release create "${RELEASE_TAG}" dist/* \
+              --verify-tag \
+              --title "Google Workspace MCP ${RELEASE_TAG}" \
+              --notes-file "$notes_file"
+          fi

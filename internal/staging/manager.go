@@ -3,12 +3,14 @@ package staging
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -239,9 +241,12 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 		m.mu.Unlock()
 		return result, nil
 	}
+	auditStarted := false
 	if op.Revalidate != nil {
 		m.committing[id] = true
 		m.mu.Unlock()
+		m.auditStart(op)
+		auditStarted = true
 		err := op.Revalidate(ctx)
 		m.mu.Lock()
 		delete(m.committing, id)
@@ -274,6 +279,9 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 	// concurrent applies.
 	m.committing[id] = true
 	m.mu.Unlock()
+	if !auditStarted {
+		m.auditStart(op)
+	}
 
 	result, err := op.Apply(ctx)
 	m.mu.Lock()
@@ -305,15 +313,51 @@ func cronWritesBlocked() bool {
 }
 
 func (m *Manager) audit(result CommitEnvelope) {
+	m.auditEvent("commit_finished", map[string]any{"operation": result})
+}
+
+func (m *Manager) auditStart(op Operation) {
+	digest := ""
+	if data, err := json.Marshal(op.Args); err == nil {
+		digestBytes := sha256.Sum256(data)
+		digest = hex.EncodeToString(digestBytes[:])
+	}
+	m.auditEvent("commit_started", map[string]any{
+		"operation_id": op.ID,
+		"tool":         op.Tool,
+		"staged_at":    op.StagedAt.UTC().Format(time.RFC3339Nano),
+		"args_sha256":  digest,
+		"targets":      auditTargets(op.Args),
+	})
+}
+
+func auditTargets(args map[string]any) map[string]string {
+	targets := make(map[string]string)
+	for key, value := range args {
+		if !strings.HasSuffix(key, "_id") && key != "resource_name" {
+			continue
+		}
+		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+			targets[key] = text
+		}
+	}
+	return targets
+}
+
+func (m *Manager) auditEvent(event string, payload map[string]any) {
 	if m == nil || m.auditPath == "" {
 		return
 	}
 	m.auditMu.Lock()
 	defer m.auditMu.Unlock()
-	data, err := json.Marshal(map[string]any{
+	record := map[string]any{
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
-		"operation": result,
-	})
+		"event":     event,
+	}
+	for key, value := range payload {
+		record[key] = value
+	}
+	data, err := json.Marshal(record)
 	if err != nil {
 		return
 	}
@@ -325,7 +369,9 @@ func (m *Manager) audit(result CommitEnvelope) {
 		return
 	}
 	defer file.Close()
-	_, _ = file.Write(append(data, '\n'))
+	if _, err := file.Write(append(data, '\n')); err != nil {
+		return
+	}
 }
 
 func (m *Manager) nowTime() time.Time {

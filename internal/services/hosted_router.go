@@ -182,9 +182,13 @@ func (r *HostedRouter) call(ctx context.Context, descriptor registry.LegacyTool,
 		if !ok || client == nil {
 			continue
 		}
+		hostedArgs, supported := hostedReadArgs(descriptor.Name, equivalent.Tool, args)
+		if !supported {
+			continue
+		}
 		response, err := client.Call(ctx, "tools/call", map[string]any{
 			"name":      equivalent.Tool,
-			"arguments": args,
+			"arguments": hostedArgs,
 		}, hosted.RequestMetadata{})
 		if err != nil {
 			return nil, true, err
@@ -202,6 +206,55 @@ func (r *HostedRouter) call(ctx context.Context, descriptor registry.LegacyTool,
 		return attachHostedProvenance(result, response.Provenance), true, nil
 	}
 	return nil, false, nil
+}
+
+// hostedReadArgs translates the legacy snake_case contract into the hosted
+// Google Workspace MCP contract. Keep this explicit at the boundary so local
+// callers retain their stable v2 names while hosted schemas receive camelCase
+// names and product-specific pagination fields.
+func hostedReadArgs(legacyName, hostedName string, args map[string]any) (map[string]any, bool) {
+	result := make(map[string]any, len(args))
+	for key, value := range args {
+		if value == nil {
+			continue
+		}
+		name := strings.TrimSuffix(camelCase(key), "_")
+		result[name] = value
+	}
+	if value, ok := args["range_"]; ok {
+		result["range"] = value
+	}
+	if value, ok := args["spreadsheet_id"]; ok {
+		result["spreadsheetId"] = value
+		delete(result, "spreadsheet_id")
+	}
+	if value, ok := args["file_id"]; ok {
+		result["fileId"] = value
+		delete(result, "file_id")
+	}
+	if value, ok := args["calendar_id"]; ok {
+		result["calendarId"] = value
+		delete(result, "calendar_id")
+	}
+	if value, ok := args["event_id"]; ok {
+		result["eventId"] = value
+		delete(result, "event_id")
+	}
+	if value, ok := args["page_token"]; ok {
+		result["pageToken"] = value
+		delete(result, "page_token")
+	}
+	if value, ok := args["max_results"]; ok {
+		// Google hosted connectors use pageSize for list/search tools. Gmail's
+		// search tools retain maxResults in their published contract.
+		if strings.HasPrefix(hostedName, "search_") && strings.Contains(legacyName, "gmail") {
+			result["maxResults"] = value
+		} else {
+			result["pageSize"] = value
+		}
+		delete(result, "max_results")
+	}
+	return result, true
 }
 
 func (r *HostedRouter) CallCapability(ctx context.Context, capability registry.UniqueHostedCapability, args map[string]any) (any, bool, error) {

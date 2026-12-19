@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,15 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 			}
 			parentID := stringArg(args, "parent_folder_id", "")
 			var parentSnapshot *resourceSnapshot
+			fileID := stringArg(args, "file_id", "")
+			var fileSnapshot *resourceSnapshot
+			if fileID != "" {
+				captured, captureErr := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
+				if captureErr != nil {
+					return nil, nil, fmt.Errorf("capture Drive target state: %w", captureErr)
+				}
+				fileSnapshot = &captured
+			}
 			if parentID != "" {
 				captured, captureErr := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": parentID, "full": false})
 				if captureErr != nil {
@@ -37,12 +47,20 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 				parentSnapshot = &captured
 			}
 			checks := []string{"local file size, modified time, and SHA-256 unchanged"}
+			if fileSnapshot != nil {
+				checks = append(checks, "Drive target version, modified time, parents, and MIME type unchanged")
+			}
 			if parentSnapshot != nil {
 				checks = append(checks, "Drive destination folder unchanged")
 			}
 			return func(revalidateCtx context.Context) error {
 				if err := snapshot.verify(path); err != nil {
 					return err
+				}
+				if fileSnapshot != nil {
+					if err := d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, *fileSnapshot); err != nil {
+						return err
+					}
 				}
 				if parentSnapshot != nil {
 					return d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": parentID, "full": false}, *parentSnapshot)
@@ -51,6 +69,22 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 			}, checks, nil
 		}
 		fileID := stringArg(args, "file_id", "")
+		if tool == "google_drive_share" && fileID != "" {
+			target, err := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
+			if err != nil {
+				return nil, nil, fmt.Errorf("capture Drive target state: %w", err)
+			}
+			permissions, err := d.captureSnapshot(ctx, "google_drive_permissions", map[string]any{"file_id": fileID})
+			if err != nil {
+				return nil, nil, fmt.Errorf("capture Drive permissions state: %w", err)
+			}
+			return func(revalidateCtx context.Context) error {
+				if err := d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, target); err != nil {
+					return err
+				}
+				return d.verifySnapshot(revalidateCtx, "google_drive_permissions", map[string]any{"file_id": fileID}, permissions)
+			}, []string{"Drive target and permissions unchanged"}, nil
+		}
 		if fileID != "" {
 			snapshot, err := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
 			if err != nil {
@@ -87,7 +121,7 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 func revalidationGetter(tool string, args map[string]any) (string, map[string]any, []string) {
 	switch {
 	case (tool == "google_sheets_update" || tool == "google_sheets_append") && stringArg(args, "spreadsheet_id", "") != "":
-		return "google_sheets_read", map[string]any{"spreadsheet_id": args["spreadsheet_id"], "range_": args["range_"]}, []string{"Spreadsheet range values unchanged"}
+		return "google_sheets_read", map[string]any{"spreadsheet_id": args["spreadsheet_id"], "range_": stringArg(args, "range_", stringArg(args, "range", ""))}, []string{"Spreadsheet range values unchanged"}
 	case tool == "google_sheets_insert_dimension" && stringArg(args, "spreadsheet_id", "") != "":
 		return "google_sheets_metadata", map[string]any{"spreadsheet_id": args["spreadsheet_id"]}, []string{"Spreadsheet metadata unchanged"}
 	case tool == "google_slides_update" && stringArg(args, "presentation_id", "") != "":
@@ -110,16 +144,17 @@ func revalidationGetter(tool string, args map[string]any) (string, map[string]an
 }
 
 type resourceSnapshot struct {
-	ID         string
-	Version    string
-	Modified   string
-	Updated    string
-	ETag       string
-	HistoryID  string
-	RevisionID string
-	MIMEType   string
-	Parents    []string
-	LabelIDs   []string
+	ID          string
+	Version     string
+	Modified    string
+	Updated     string
+	ETag        string
+	HistoryID   string
+	RevisionID  string
+	MIMEType    string
+	Parents     []string
+	LabelIDs    []string
+	ContentHash string
 }
 
 func (d *Dispatcher) captureSnapshot(ctx context.Context, getter string, args map[string]any) (resourceSnapshot, error) {
@@ -146,17 +181,20 @@ func (d *Dispatcher) verifySnapshot(ctx context.Context, getter string, args map
 }
 
 func snapshotFrom(object map[string]any) resourceSnapshot {
+	data, _ := json.Marshal(object)
+	digest := sha256.Sum256(data)
 	return resourceSnapshot{
-		ID:         stringArg(object, "id", stringArg(object, "resourceName", "")),
-		Version:    stringValue(object["version"]),
-		Modified:   stringArg(object, "modifiedTime", ""),
-		Updated:    stringArg(object, "updated", ""),
-		ETag:       stringArg(object, "etag", ""),
-		HistoryID:  stringArg(object, "historyId", ""),
-		RevisionID: stringArg(object, "revisionId", ""),
-		MIMEType:   stringArg(object, "mimeType", ""),
-		Parents:    stringSlice(object["parents"]),
-		LabelIDs:   stringSlice(object["labelIds"]),
+		ID:          stringArg(object, "id", stringArg(object, "resourceName", "")),
+		Version:     stringValue(object["version"]),
+		Modified:    stringArg(object, "modifiedTime", ""),
+		Updated:     stringArg(object, "updated", ""),
+		ETag:        stringArg(object, "etag", ""),
+		HistoryID:   stringArg(object, "historyId", ""),
+		RevisionID:  stringArg(object, "revisionId", ""),
+		MIMEType:    stringArg(object, "mimeType", ""),
+		Parents:     stringSlice(object["parents"]),
+		LabelIDs:    stringSlice(object["labelIds"]),
+		ContentHash: hex.EncodeToString(digest[:]),
 	}
 }
 

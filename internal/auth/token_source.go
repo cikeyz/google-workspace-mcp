@@ -140,10 +140,14 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 		payload.Expiry = token.Expiry.UTC().Format(time.RFC3339)
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
-	if err == nil {
-		// Refreshes use the same locked, same-directory atomic publication as
-		// the explicit OAuth setup commands.
-		_ = writePrivateFile(s.path, append(data, '\n'))
+	if err != nil {
+		return token, fmt.Errorf("encode refreshed OAuth token: %w", err)
+	}
+	// Refreshes use the same locked, same-directory atomic publication as
+	// the explicit OAuth setup commands. Surface persistence failures so the
+	// caller cannot mistake an unpersisted refresh for a healthy credential.
+	if err := writePrivateFile(s.path, append(data, '\n')); err != nil {
+		return token, fmt.Errorf("persist refreshed OAuth token: %w", err)
 	}
 	return token, nil
 }

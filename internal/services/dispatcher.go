@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/fallback"
 	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
@@ -95,7 +96,10 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 					break
 				}
 				if err == nil {
-					return result, nil
+					return normalizeLegacyResult(name, args, result), nil
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
 				}
 				lastErr = err
 				decision := fallback.Decide(fallback.Request{
@@ -112,6 +116,18 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 				}
 				if !decision.Retry {
 					return nil, fmt.Errorf("hosted MCP %s: %w", name, err)
+				}
+				classified := fallback.Classify(err)
+				delay := time.Duration(1<<(attempts-1)) * 250 * time.Millisecond
+				if classified != nil && classified.RetryAfter > 0 {
+					delay = classified.RetryAfter
+				}
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				case <-timer.C:
 				}
 			}
 			if lastErr != nil {
@@ -395,7 +411,20 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 		return result
 	}
 	object, ok := result.(map[string]any)
-	if !ok || (object["items"] != nil && (object["has_more"] != nil || object["next_page_token"] != nil)) {
+	if !ok {
+		return result
+	}
+	if structured, ok := object["structuredContent"].(map[string]any); ok {
+		normalized := normalizeLegacyResult(name, args, structured)
+		if normalizedObject, ok := normalized.(map[string]any); ok {
+			if provenance, exists := object["provenance"]; exists {
+				normalizedObject["provenance"] = provenance
+			}
+			return normalizedObject
+		}
+		return normalized
+	}
+	if object["items"] != nil && (object["has_more"] != nil || object["next_page_token"] != nil) {
 		return result
 	}
 	keys := map[string]string{

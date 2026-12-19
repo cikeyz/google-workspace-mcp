@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Hardened hosted read routing with legacy-to-hosted argument translation and
+  legacy list-result normalization. Protocol failures now fail closed as
+  documented, while transport retries use bounded backoff and `Retry-After`.
+- Revalidated Drive replacement targets and permission state, detected content
+  changes in value-based snapshots, requested Drive replacement checksums, and
+  preserved MIME types for common upload extensions.
+- Restored Gmail search metadata parity, parallelized universal search fan-out,
+  added HTTP deadlines and cancellation propagation, and recorded commit-start
+  audit events with target IDs and argument digests.
+- Made credential replacement preserve the previous token on publication
+  failure and made release publication update existing releases idempotently.
+
 ## v3.0.0 (2026-12-19) - native Go runtime
 
 See the [curated release notes](docs/releases/v3.0.0.md) for the migration,

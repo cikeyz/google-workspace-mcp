@@ -15,6 +15,7 @@ import (
 )
 
 const defaultBaseURL = "https://www.googleapis.com"
+const defaultHTTPTimeout = 60 * time.Second
 
 // Client provides the shared HTTP behavior used by local Workspace handlers.
 // Authentication is injected through the supplied http.Client so credential
@@ -27,7 +28,11 @@ type Client struct {
 
 func New(httpClient *http.Client) *Client {
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	} else if httpClient.Timeout == 0 {
+		copy := *httpClient
+		copy.Timeout = defaultHTTPTimeout
+		httpClient = &copy
 	}
 	return &Client{HTTP: httpClient, BaseURL: defaultBaseURL}
 }
@@ -317,44 +322,89 @@ func cloneValues(values url.Values) url.Values {
 }
 
 func (c *Client) doJSONURL(ctx context.Context, method, requestURL string, input, output any) error {
-	var body io.Reader
+	var encoded []byte
 	if input != nil {
-		encoded, err := json.Marshal(input)
+		data, err := json.Marshal(input)
 		if err != nil {
 			return fmt.Errorf("encode request: %w", err)
 		}
-		body = strings.NewReader(string(encoded))
+		encoded = data
 	}
-	req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
-	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+	const maxAttempts = 3
+	var last error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		var body io.Reader
+		if encoded != nil {
+			body = bytes.NewReader(encoded)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
+		if err != nil {
+			return fmt.Errorf("build request: %w", err)
+		}
+		req.Header.Set("Accept", "application/json")
+		if input != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if c.UserAgent != "" {
+			req.Header.Set("User-Agent", c.UserAgent)
+		}
+		response, err := c.HTTP.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		data, readErr := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if readErr != nil {
+			return fmt.Errorf("read response: %w", readErr)
+		}
+		if response.StatusCode >= 200 && response.StatusCode < 300 {
+			if output == nil || len(data) == 0 {
+				return nil
+			}
+			if err := json.Unmarshal(data, output); err != nil {
+				return fmt.Errorf("decode response: %w", err)
+			}
+			return nil
+		}
+		last = newAPIError(response, data)
+		if !IsReadOnlyMethod(method) || !retryableReadError(last) || attempt == maxAttempts-1 {
+			return last
+		}
+		if err := waitRetry(ctx, retryAfter(last, attempt)); err != nil {
+			return err
+		}
 	}
-	req.Header.Set("Accept", "application/json")
-	if input != nil {
-		req.Header.Set("Content-Type", "application/json")
+	return last
+}
+
+func retryableReadError(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
 	}
-	if c.UserAgent != "" {
-		req.Header.Set("User-Agent", c.UserAgent)
+	return apiErr.Status == http.StatusTooManyRequests || apiErr.Status >= 500
+}
+
+func retryAfter(err error, attempt int) time.Duration {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
+		return apiErr.RetryAfter
 	}
-	response, err := c.HTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	data, readErr := io.ReadAll(response.Body)
-	if readErr != nil {
-		return fmt.Errorf("read response: %w", readErr)
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return newAPIError(response, data)
-	}
-	if output == nil || len(data) == 0 {
+	return time.Duration(1<<attempt) * 250 * time.Millisecond
+}
+
+func waitRetry(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
 		return nil
 	}
-	if err := json.Unmarshal(data, output); err != nil {
-		return fmt.Errorf("decode response: %w", err)
-	}
-	return nil
 }
 
 func (c *Client) doBytesURL(ctx context.Context, method, requestURL, contentType string, body []byte, output any) error {

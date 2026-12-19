@@ -276,17 +276,27 @@ func writePrivateFile(path string, data []byte) error {
 	if err := os.WriteFile(temporary, data, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(temporary, path); err != nil {
-		// Windows does not replace an existing file with Rename. The fully
-		// written temporary file is still safe to publish after removing the
-		// old target, and no partially written credential is ever exposed.
-		if removeErr := os.Remove(path); removeErr != nil && !os.IsNotExist(removeErr) {
-			_ = os.Remove(temporary)
-			return err
+	if err := os.Rename(temporary, path); err == nil {
+		return nil
+	} else if _, statErr := os.Stat(path); statErr != nil {
+		if os.IsNotExist(statErr) {
+			return fmt.Errorf("publish credential file: %w", err)
 		}
-		if retryErr := os.Rename(temporary, path); retryErr != nil {
-			_ = os.Remove(temporary)
-			return retryErr
+		return fmt.Errorf("inspect existing credential file: %w", statErr)
+	} else {
+		// Windows cannot replace an existing file with Rename. Move the old
+		// credential to a same-directory backup first, then restore it if the
+		// new publication fails. Never delete the only valid token.
+		backup := fmt.Sprintf("%s.bak-%d", path, os.Getpid())
+		if backupErr := os.Rename(path, backup); backupErr != nil {
+			return fmt.Errorf("preserve existing credential file: %w", backupErr)
+		}
+		if publishErr := os.Rename(temporary, path); publishErr != nil {
+			_ = os.Rename(backup, path)
+			return fmt.Errorf("publish credential file: %w", publishErr)
+		}
+		if removeErr := os.Remove(backup); removeErr != nil {
+			return fmt.Errorf("remove credential backup: %w", removeErr)
 		}
 	}
 	return nil

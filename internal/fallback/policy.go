@@ -236,8 +236,6 @@ func Decide(request Request, policy Policy) Decision {
 		decision.UseFallback, decision.Reason = true, "upstream_unavailable_after_retry"
 	} else if request.ReadOnly && classified.Kind == QuotaRatePolicy && policy.AllowQuotaRESTFallback {
 		decision.UseFallback, decision.Reason = true, "operator_opt_in_quota_fallback"
-	} else if request.ReadOnly && classified.Kind == Protocol {
-		decision.UseFallback, decision.Reason = true, "hosted_protocol_mismatch"
 	}
 	decision.Retry = classified.Retryable && request.Attempts < max(1, policy.MaxRetries) && classified.Kind == TransportAvailability
 	if decision.UseFallback {

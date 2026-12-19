@@ -61,8 +61,12 @@ func TestHostedReadIsPrimary(t *testing.T) {
 		if params["name"] != "search_files" {
 			t.Fatalf("hosted tool = %#v", params["name"])
 		}
+		arguments := params["arguments"].(map[string]any)
+		if arguments["pageSize"] != float64(7) || arguments["pageToken"] != "next" {
+			t.Fatalf("hosted arguments = %#v", arguments)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"backend":"hosted"}}}`))
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"files":[{"id":"hosted-file"}],"nextPageToken":"next-2"}}}`))
 	}))
 	defer server.Close()
 	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
@@ -73,11 +77,11 @@ func TestHostedReadIsPrimary(t *testing.T) {
 	router := NewHostedRouter(client, manifest)
 	api := googleapi.New(client)
 	api.BaseURL = server.URL
-	result, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_search", map[string]any{"query": "name contains 'report'"})
+	result, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_search", map[string]any{"query": "name contains 'report'", "max_results": 7, "page_token": "next"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.(map[string]any)["structuredContent"].(map[string]any)["backend"] != "hosted" {
+	if result.(map[string]any)["items"].([]any)[0].(map[string]any)["id"] != "hosted-file" {
 		t.Fatalf("result = %#v", result)
 	}
 	if _, ok := result.(map[string]any)["provenance"]; !ok {
@@ -215,7 +219,7 @@ func TestHostedTransportFailureFallsBackToREST(t *testing.T) {
 	}
 }
 
-func TestHostedProtocolMismatchFallsBackToREST(t *testing.T) {
+func TestHostedProtocolMismatchFailsClosed(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/mcp/") {
 			w.WriteHeader(http.StatusBadRequest)
@@ -236,13 +240,8 @@ func TestHostedProtocolMismatchFallsBackToREST(t *testing.T) {
 	router := NewHostedRouter(client, manifest)
 	api := googleapi.New(client)
 	api.BaseURL = server.URL
-	result, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_search", map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := result.(map[string]any)["items"].([]any)
-	if files[0].(map[string]any)["id"] != "protocol-fallback" {
-		t.Fatalf("result = %#v", result)
+	if _, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_search", map[string]any{}); err == nil {
+		t.Fatal("expected protocol mismatch to fail closed")
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 const (
 	JSONRPCVersion         = "2.0"
 	DefaultProtocolVersion = "2026-07-28"
+	maxHostedResponseBytes = 32 << 20
 	ProtocolVersionHeader  = "MCP-Protocol-Version"
 	SessionIDHeader        = "MCP-Session-Id"
 )
@@ -157,7 +158,7 @@ func WithHTTPClient(hc *http.Client) Option {
 }
 
 func NewClient(endpoint string, options ...Option) *Client {
-	c := &Client{Endpoint: endpoint, HTTPClient: http.DefaultClient, ProtocolVersion: DefaultProtocolVersion, ClientInfo: ClientInfo{Name: "google-workspace-mcp", Version: version.Value}}
+	c := &Client{Endpoint: endpoint, HTTPClient: &http.Client{Timeout: 60 * time.Second}, ProtocolVersion: DefaultProtocolVersion, ClientInfo: ClientInfo{Name: "google-workspace-mcp", Version: version.Value}}
 	for _, option := range options {
 		option(c)
 	}
@@ -211,14 +212,17 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 		return Response{}, &TransportError{Err: err}
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxHostedResponseBytes+1))
 	if err != nil {
 		return Response{}, &TransportError{Err: err}
+	}
+	if len(body) > maxHostedResponseBytes {
+		return Response{}, &TransportError{Err: fmt.Errorf("hosted MCP response exceeds %d bytes", maxHostedResponseBytes)}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return Response{}, &HTTPError{StatusCode: response.StatusCode, Status: response.Status, Body: strings.TrimSpace(string(body)), RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
 	}
-	body = decodeSSE(body)
+	body = decodeSSE(body, id)
 	var result Response
 	if err := json.Unmarshal(body, &result); err != nil {
 		return Response{}, &TransportError{Err: fmt.Errorf("decode hosted MCP response: %w", err)}
@@ -329,24 +333,36 @@ func parseRetryAfter(value string) time.Duration {
 	return 0
 }
 
-func decodeSSE(body []byte) []byte {
+func decodeSSE(body []byte, requestID any) []byte {
 	text := string(body)
 	if !strings.Contains(text, "data:") {
 		return body
 	}
-	var dataLines []string
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+	var first []byte
+	for _, event := range strings.Split(text, "\n\n") {
+		var dataLines []string
+		for _, line := range strings.Split(event, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "data:") {
+				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			}
+		}
+		if len(dataLines) == 0 {
 			continue
 		}
-		if line == "" && len(dataLines) > 0 {
-			return []byte(strings.Join(dataLines, "\n"))
+		candidate := []byte(strings.Join(dataLines, "\n"))
+		if first == nil {
+			first = candidate
+		}
+		var envelope struct {
+			ID any `json:"id"`
+		}
+		if json.Unmarshal(candidate, &envelope) == nil && envelope.ID != nil && fmt.Sprint(envelope.ID) == fmt.Sprint(requestID) {
+			return candidate
 		}
 	}
-	if len(dataLines) > 0 {
-		return []byte(strings.Join(dataLines, "\n"))
+	if first != nil {
+		return first
 	}
 	return body
 }

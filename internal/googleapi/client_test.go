@@ -47,7 +47,7 @@ func TestAPIErrorAndRetryAfter(t *testing.T) {
 
 	client := New(server.Client())
 	client.BaseURL = server.URL
-	err := client.DoJSON(context.Background(), http.MethodGet, "/drive/v3/files", nil, nil, nil)
+	err := client.DoJSON(context.Background(), http.MethodPost, "/drive/v3/files", nil, nil, nil)
 	apiErr, ok := err.(*APIError)
 	if !ok {
 		t.Fatalf("error type = %T", err)
@@ -57,6 +57,30 @@ func TestAPIErrorAndRetryAfter(t *testing.T) {
 	}
 	if IsRetryableTransport(err) {
 		t.Fatal("quota error classified as transport retry")
+	}
+}
+
+func TestDoJSONRetriesReadAvailability(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	client := New(server.Client())
+	client.BaseURL = server.URL
+	var result map[string]any
+	if err := client.DoJSON(context.Background(), http.MethodGet, "/health", nil, nil, &result); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || result["ok"] != true {
+		t.Fatalf("calls=%d result=%#v", calls, result)
 	}
 }
 

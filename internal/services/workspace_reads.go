@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"golang.org/x/net/html"
 )
@@ -72,9 +73,88 @@ func (d *Dispatcher) formsResponses(ctx context.Context, args map[string]any) (a
 func (d *Dispatcher) gmailSearch(ctx context.Context, args map[string]any) (any, error) {
 	query := url.Values{}
 	queryString(query, "q", stringArg(args, "query", ""))
-	queryInt(query, "maxResults", intArg(args, "max_results", 10))
+	maxResults := intArg(args, "max_results", 10)
+	if maxResults < 1 {
+		maxResults = 1
+	}
+	if maxResults > 500 {
+		maxResults = 500
+	}
+	queryInt(query, "maxResults", maxResults)
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
-	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/messages", query)
+	listed, err := d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/messages", query)
+	if err != nil {
+		return nil, err
+	}
+	rawMessages, _ := listed["messages"].([]any)
+	full := boolArg(args, "full", false)
+	items := make([]any, len(rawMessages))
+	sem := make(chan struct{}, 5)
+	var wait sync.WaitGroup
+	for index, raw := range rawMessages {
+		message, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		id := stringArg(message, "id", "")
+		if id == "" {
+			continue
+		}
+		wait.Add(1)
+		go func(index int, id string) {
+			defer wait.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			fields := "id,threadId,labelIds,snippet,internalDate,payload/headers"
+			if full {
+				fields += ",sizeEstimate"
+			}
+			metadataQuery := url.Values{"format": {"metadata"}, "fields": {fields}}
+			for _, header := range []string{"From", "Subject", "Date"} {
+				metadataQuery.Add("metadataHeaders", header)
+			}
+			if full {
+				for _, header := range []string{"To", "Cc", "Reply-To", "Message-ID", "In-Reply-To", "References", "List-Unsubscribe"} {
+					metadataQuery.Add("metadataHeaders", header)
+				}
+			}
+			metadata, fetchErr := d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/messages/"+url.PathEscape(id), metadataQuery)
+			if fetchErr != nil {
+				return
+			}
+			item := map[string]any{
+				"id":           id,
+				"threadId":     metadata["threadId"],
+				"headers":      gmailHeaders(metadata["payload"]),
+				"labelIds":     metadata["labelIds"],
+				"snippet":      metadata["snippet"],
+				"internalDate": metadata["internalDate"],
+			}
+			if full {
+				item["sizeEstimate"] = metadata["sizeEstimate"]
+			}
+			items[index] = item
+		}(index, id)
+	}
+	wait.Wait()
+	filtered := make([]any, 0, len(items))
+	for _, item := range items {
+		if item != nil {
+			filtered = append(filtered, item)
+		}
+	}
+	token := stringArg(listed, "nextPageToken", "")
+	return map[string]any{
+		"items":                filtered,
+		"next_page_token":      token,
+		"has_more":             token != "",
+		"result_count":         len(filtered),
+		"result_size_estimate": listed["resultSizeEstimate"],
+	}, nil
 }
 
 func (d *Dispatcher) gmailGet(ctx context.Context, args map[string]any) (any, error) {
