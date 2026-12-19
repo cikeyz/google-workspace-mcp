@@ -123,3 +123,25 @@ func TestHostedWriteAcknowledgementDoesNotMutateDiscoveredSchema(t *testing.T) {
 		t.Fatal("existing discovered property was lost")
 	}
 }
+
+func TestHostedOnlyInputSchemaRejectsMalformedDiscovery(t *testing.T) {
+	if validObjectInputSchema(map[string]any{"type": "array"}) {
+		t.Fatal("array schema accepted as object input")
+	}
+	if validObjectInputSchema(map[string]any{"type": "object", "properties": []any{}}) {
+		t.Fatal("array properties accepted as object schema")
+	}
+	result := ensureObjectInputSchema(map[string]any{"type": "object"})
+	if result["additionalProperties"] != true {
+		t.Fatalf("additionalProperties = %#v", result["additionalProperties"])
+	}
+	if _, ok := result["properties"].(map[string]any); !ok {
+		t.Fatalf("properties = %#v", result["properties"])
+	}
+}
+
+func TestHostedCapabilityTitleIsHumanReadable(t *testing.T) {
+	if got, want := hostedCapabilityTitle("google_drive_get_shared_drive_metadata"), "Google Drive Get Shared Drive Metadata"; got != want {
+		t.Fatalf("title = %q, want %q", got, want)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/registry"
 	"github.com/cikeyz/google-workspace-mcp/internal/services"
@@ -18,12 +19,8 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 	}
 	for _, capability := range manifest.HostedBoundary.UniqueHostedOnlyCapabilities {
 		capability := capability
-		inputSchema := map[string]any{"type": "object", "additionalProperties": true}
-		if dispatcher != nil && dispatcher.Hosted != nil {
-			if discovered, ok := dispatcher.Hosted.HostedSchema(capability); ok {
-				inputSchema = discovered
-			}
-		}
+		inputSchema := hostedOnlyInputSchema(dispatcher, capability)
+		title := hostedCapabilityTitle(capability.ProposedName)
 		if capability.Mutability == "write" {
 			inputSchema = addHostedWriteAcknowledgement(inputSchema)
 		}
@@ -32,10 +29,10 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 		openWorld := true
 		server.MCP.AddTool(&mcp.Tool{
 			Name:        capability.ProposedName,
-			Title:       capability.ProposedName,
+			Title:       title,
 			Description: capability.Notes,
 			Annotations: &mcp.ToolAnnotations{
-				Title:           capability.ProposedName,
+				Title:           title,
 				ReadOnlyHint:    readOnly,
 				IdempotentHint:  readOnly,
 				DestructiveHint: &destructive,
@@ -47,6 +44,62 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 		})
 	}
 	return nil
+}
+
+func hostedOnlyInputSchema(dispatcher *services.Dispatcher, capability registry.UniqueHostedCapability) map[string]any {
+	static := map[string]any{"type": "object", "additionalProperties": true, "properties": map[string]any{}}
+	if dispatcher == nil || dispatcher.Hosted == nil {
+		return static
+	}
+	discovered, ok := dispatcher.Hosted.HostedSchema(capability)
+	if !ok || !validObjectInputSchema(discovered) {
+		return static
+	}
+	return ensureObjectInputSchema(discovered)
+}
+
+func validObjectInputSchema(schema map[string]any) bool {
+	if schema == nil {
+		return false
+	}
+	if schemaType, ok := schema["type"].(string); !ok || schemaType != "object" {
+		return false
+	}
+	if properties, exists := schema["properties"]; exists {
+		if _, ok := properties.(map[string]any); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func ensureObjectInputSchema(schema map[string]any) map[string]any {
+	result := make(map[string]any, len(schema)+2)
+	for key, value := range schema {
+		result[key] = value
+	}
+	result["type"] = "object"
+	if properties, ok := result["properties"].(map[string]any); ok {
+		copied := make(map[string]any, len(properties))
+		for key, value := range properties {
+			copied[key] = value
+		}
+		result["properties"] = copied
+	} else {
+		result["properties"] = map[string]any{}
+	}
+	if _, exists := result["additionalProperties"]; !exists {
+		result["additionalProperties"] = true
+	}
+	return result
+}
+
+func hostedCapabilityTitle(name string) string {
+	words := strings.Fields(strings.ReplaceAll(strings.TrimSpace(name), "_", " "))
+	for index, word := range words {
+		words[index] = strings.ToUpper(word[:1]) + word[1:]
+	}
+	return strings.Join(words, " ")
 }
 
 func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server *Server, dispatcher *services.Dispatcher, capability registry.UniqueHostedCapability) (result *mcp.CallToolResult, err error) {
