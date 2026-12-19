@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased - native Go runtime
+## v3.0.0 (2026-12-19) - native Go runtime
 
 - Removed the retired legacy runtime, setup helpers, manifest generator, and
   legacy-only documentation and tests after preserving an external workspace
@@ -188,7 +188,8 @@ bare arrays (plus `result_size_estimate` on Gmail, `total_items` on People). New
 `page_token`/`full` params, raised caps (Drive 1000, Gmail 500, Calendar 2500),
 per-tool fields masks, truncation flags, Sheets render/input options (USER_ENTERED
 default), chat thread replies, Meet config, Drive copy/update, Gmail send, calendar
-patch, and 9 more read tools. See MIGRATION-v2.md. Non-breaking consumers: none,
+patch, and 9 more read tools. See the retained compatibility inventory in
+`docs/go-port-inventory.md`. Non-breaking consumers: none,
 every list caller must switch to `["items"]`.
 
 Added (13 tools, 41 to 54, no signature changes to existing tools):

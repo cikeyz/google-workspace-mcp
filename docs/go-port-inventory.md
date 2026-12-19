@@ -4,6 +4,7 @@ This document records the Go compatibility surface, the documented GA hosted Goo
 
 ## Source Baseline
 
+- Release: `3.0.0`
 - Runtime: Go 1.27, server name `google-workspace`
 - Source of truth: `internal/registry/manifest.json`
 - Machine-readable manifest: `internal/registry/manifest.json` (schema `1.0.0`)
@@ -15,7 +16,7 @@ This document records the Go compatibility surface, the documented GA hosted Goo
 
 ## Verification Boundary
 
-All legacy tool and prompt entries are preserved in the checked-in Go manifest. All hosted Google Workspace MCP product endpoints, tool counts, and endpoint availability (`/mcp/v1` vs `/mcp/v1self`) are grounded in official Google developer documentation (`documents/developers.google.com/workspace/guides/mcp-server-tools` and `documents/developers.google.com/workspace/guides/configure-mcp-servers`).
+All legacy tool and prompt entries are preserved in the checked-in Go manifest. All hosted Google Workspace MCP product endpoints, tool counts, and endpoint availability (`/mcp/v1` vs `/mcp/v1self`) are grounded in official Google developer documentation ([MCP server tools](https://developers.google.com/workspace/guides/mcp-server-tools) and [MCP server configuration](https://developers.google.com/workspace/guides/configure-mcp-servers)).
 
 This manifest makes no claim of live hosted MCP runtime access. The Go runtime can perform bounded hosted protocol negotiation and `tools/list` discovery when enabled, but OAuth scope behavior, elicitation handling, and live hosted results remain separate verification gates (`hosted_boundary.verification_status = "documented_only"`).
 

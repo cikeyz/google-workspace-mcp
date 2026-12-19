@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cikeyz/google-workspace-mcp/internal/version"
 )
 
 const (
@@ -155,7 +157,7 @@ func WithHTTPClient(hc *http.Client) Option {
 }
 
 func NewClient(endpoint string, options ...Option) *Client {
-	c := &Client{Endpoint: endpoint, HTTPClient: http.DefaultClient, ProtocolVersion: DefaultProtocolVersion, ClientInfo: ClientInfo{Name: "google-workspace-mcp", Version: "0.1.0"}}
+	c := &Client{Endpoint: endpoint, HTTPClient: http.DefaultClient, ProtocolVersion: DefaultProtocolVersion, ClientInfo: ClientInfo{Name: "google-workspace-mcp", Version: version.Value}}
 	for _, option := range options {
 		option(c)
 	}

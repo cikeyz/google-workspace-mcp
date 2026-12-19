@@ -40,6 +40,7 @@ The migration is ready for canary only after these checks pass.
 - Drive upload and publication safety regressions
 - Loopback daemon binding, bearer auth, and concurrent-session tests
 - Go stdio discovery, read, and rollback checks
-- Release build, static analysis, vulnerability scan, and footprint measurements
+- Release build, static analysis, and package checks
+- Vulnerability scan and footprint measurements before production rollout
 
 No production or canonical T3 registration is changed by the build itself. Cutover remains a separate reviewed operation.

@@ -2,6 +2,7 @@
   "schema_version": "1.0.0",
   "source": {
     "server_name": "google-workspace",
+    "release_version": "3.0.0",
     "runtime_version": "go-1.27",
     "source_file": "internal/registry/manifest.json",
     "generator": "go:embed"
@@ -72,8 +73,8 @@
     "verification_status": "documented_only",
     "verification_note": "Derived from official Google Workspace MCP documentation without live hosted credentials or network probes. Live hosted MCP protocol negotiation and tool discovery remain a separate runtime verification gate.",
     "documentation_sources": [
-      "documents/developers.google.com/workspace/guides/mcp-server-tools",
-      "documents/developers.google.com/workspace/guides/configure-mcp-servers"
+      "https://developers.google.com/workspace/guides/mcp-server-tools",
+      "https://developers.google.com/workspace/guides/configure-mcp-servers"
     ],
     "account_boundary": "user_level_workspace",
     "excluded_surfaces": [

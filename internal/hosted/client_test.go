@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/cikeyz/google-workspace-mcp/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -30,8 +31,11 @@ func TestCallBuildsStatelessMCPEnvelope(t *testing.T) {
 		if params["protocolVersion"] != DefaultProtocolVersion {
 			t.Errorf("protocolVersion = %#v", params["protocolVersion"])
 		}
-		if _, ok := params["clientInfo"].(map[string]any); !ok {
+		clientInfo, ok := params["clientInfo"].(map[string]any)
+		if !ok {
 			t.Errorf("clientInfo missing: %#v", params["clientInfo"])
+		} else if clientInfo["version"] != version.Value {
+			t.Errorf("clientInfo version = %#v, want %q", clientInfo["version"], version.Value)
 		}
 		if _, ok := params["capabilities"].(map[string]any); !ok {
 			t.Errorf("capabilities missing: %#v", params["capabilities"])

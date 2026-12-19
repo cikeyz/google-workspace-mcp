@@ -11,8 +11,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// addManifestTools registers every legacy tool descriptor from the v2.6
-// manifest. Specialized staging tools are registered separately and skipped
+// addManifestTools registers every legacy tool descriptor from the
+// compatibility manifest. Specialized staging tools are registered separately and skipped
 // here to avoid duplicate names.
 func addManifestTools(server *Server, dispatcher *services.Dispatcher) error {
 	manifest, err := registry.Load()
