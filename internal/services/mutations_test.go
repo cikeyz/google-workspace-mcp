@@ -325,3 +325,44 @@ func TestDrivePermissionsPaginateWithSafetyCap(t *testing.T) {
 		t.Fatalf("permissions = %#v", permissions)
 	}
 }
+
+func TestDriveMutationInputsFailClosed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/drive/v3/files/folder-1" {
+			_, _ = w.Write([]byte(`{"mimeType":"application/vnd.google-apps.folder"}`))
+			return
+		}
+		t.Fatal("unexpected remote mutation request")
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	dispatcher := New(api)
+	large := strings.Repeat("x", 50001)
+	cases := []struct {
+		name string
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"empty folder name", "google_drive_create_folder", map[string]any{"name": "  "}, "name is required"},
+		{"empty shortcut name", "google_drive_shortcut", map[string]any{"target_file_id": "file-1", "name": ""}, "name is required"},
+		{"oversized comment", "google_drive_comment_create", map[string]any{"file_id": "file-1", "content": large}, "50,000"},
+		{"oversized reply", "google_drive_comment_reply", map[string]any{"file_id": "file-1", "comment_id": "comment-1", "content": large}, "50,000"},
+		{"empty update", "google_drive_update", map[string]any{"file_id": "file-1"}, "nothing to update"},
+		{"multiple add parents", "google_drive_update", map[string]any{"file_id": "file-1", "add_parents": "p1,p2"}, "only one"},
+		{"multiple remove parents", "google_drive_update", map[string]any{"file_id": "file-1", "remove_parents": "p1,p2"}, "only one"},
+		{"same parents", "google_drive_update", map[string]any{"file_id": "file-1", "add_parents": "p1", "remove_parents": "p1"}, "different"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := dispatcher.Apply(context.Background(), test.tool, test.args)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("err = %v, want substring %q", err, test.want)
+			}
+		})
+	}
+	if _, err := dispatcher.Apply(context.Background(), "google_drive_copy", map[string]any{"file_id": "folder-1"}); err == nil || !strings.Contains(err.Error(), "does not copy folders") {
+		t.Fatalf("folder copy err = %v", err)
+	}
+}
