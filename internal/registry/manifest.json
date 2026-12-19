@@ -1114,7 +1114,7 @@
       "title": "Create Spreadsheet (staged)",
       "service": "sheets",
       "source_line": 676,
-      "summary": "STAGED write: create a new spreadsheet with the given title and one tab",
+      "summary": "Staged write to create a new spreadsheet with the given title and one tab.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -1185,7 +1185,7 @@
       "title": "Insert Sheet Dimension (staged)",
       "service": "sheets",
       "source_line": 3266,
-      "summary": "STAGED write: insert empty rows or columns into one sheet tab (shifts existing",
+      "summary": "Staged write to insert empty rows or columns into one sheet tab and shift existing data.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -1405,7 +1405,7 @@
       "title": "Update Sheet Range (staged)",
       "service": "sheets",
       "source_line": 571,
-      "summary": "STAGED write: overwrite cells in a spreadsheet. values = list of rows, each a list",
+      "summary": "Staged write to overwrite spreadsheet cells. values is a list of rows, each containing cell values.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -2391,7 +2391,7 @@
       "title": "Read Drive File Content",
       "service": "drive",
       "source_line": 3180,
-      "summary": "Read a Drive file as inline text (read-only, no local download). Google Docs",
+      "summary": "Read a Drive file as inline text without a local download. Google Docs, Sheets, and Slides use native exports.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3411,7 +3411,7 @@
       "title": "Update Doc (staged)",
       "service": "docs",
       "source_line": 3773,
-      "summary": "STAGED write: apply up to 50 structural edits to a Google Doc in one batch",
+      "summary": "Staged write to apply up to 50 structural edits to a Google Doc in one batch.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -3473,7 +3473,7 @@
       "title": "Get Form",
       "service": "forms",
       "source_line": 2024,
-      "summary": "Get a form's resource: info (title, description), settings",
+      "summary": "Get a Google Form resource with its title, description, and settings.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -3989,7 +3989,7 @@
       "title": "Send Gmail (staged)",
       "service": "gmail",
       "source_line": 2885,
-      "summary": "STAGED write: send an email via Gmail (plain text). to/cc/bcc are",
+      "summary": "Staged write to send a plain-text Gmail message with to, cc, and bcc recipients.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -4060,7 +4060,7 @@
       "title": "Get Gmail Thread",
       "service": "gmail",
       "source_line": 2747,
-      "summary": "Get a Gmail thread summary in one call (id + per-message metadata: From/Subject/Date",
+      "summary": "Get a Gmail thread summary with the thread ID and per-message sender, subject, and date metadata.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -4108,7 +4108,7 @@
       "title": "Create Calendar Event (staged)",
       "service": "calendar",
       "source_line": 2278,
-      "summary": "STAGED write: create a calendar event. start/end = ISO 8601 WITH timezone",
+      "summary": "Staged write to create a calendar event. start and end must be ISO 8601 values with time zones.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -4298,7 +4298,7 @@
       "title": "Get Calendar Event",
       "service": "calendar",
       "source_line": 2270,
-      "summary": "Get one calendar event by ID. Returns the FULL event resource",
+      "summary": "Get one calendar event by ID and return its full event resource.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -4933,7 +4933,7 @@
       "title": "Search Contacts",
       "service": "people",
       "source_line": 2777,
-      "summary": "Search contacts by name/email/org substring (filters the connections list",
+      "summary": "Search contacts by name, email, or organization substring across the connections list.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -5078,7 +5078,7 @@
       "title": "Get Presentation",
       "service": "slides",
       "source_line": 2409,
-      "summary": "Read a Google Slides presentation: title, revision, slide count, and per-slide detail \u2014",
+      "summary": "Read a Google Slides presentation with its title, revision, slide count, and per-slide details.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -5138,7 +5138,7 @@
       "title": "Update Presentation (staged)",
       "service": "slides",
       "source_line": 3862,
-      "summary": "STAGED write: apply up to 50 structural edits to Google Slides in one batch",
+      "summary": "Staged write to apply up to 50 structural edits to Google Slides in one batch.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -5206,7 +5206,7 @@
       "title": "Create Task (staged)",
       "service": "tasks",
       "source_line": 2530,
-      "summary": "STAGED write: create a task (title, optional notes, optional due). tasklist_id = '@default'",
+      "summary": "Staged write to create a task with a title and optional notes or due date. tasklist_id defaults to '@default'.",
       "mutability": "write",
       "annotations": {
         "read_only": false,
@@ -5838,7 +5838,7 @@
       "title": "Search Chat Conversations",
       "service": "chat",
       "source_line": 3434,
-      "summary": "Search the Chat spaces you belong to by name (read-only). query matches space",
+      "summary": "Search the Chat spaces you belong to by name. query matches space names and descriptions.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
@@ -6092,7 +6092,7 @@
       "title": "Universal Search",
       "service": "universal",
       "source_line": 3551,
-      "summary": "Fan one query out across Gmail, Drive, Calendar, and Contacts in a single call",
+      "summary": "Fan one query out across Gmail, Drive, Calendar, and Contacts in a single call and merge the results.",
       "mutability": "read",
       "annotations": {
         "read_only": true,
