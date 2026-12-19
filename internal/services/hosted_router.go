@@ -338,6 +338,15 @@ func hostedReadArgs(legacyName, hostedName string, args map[string]any) (map[str
 		if len(filter) > 0 {
 			result["filter"] = filter
 		}
+	case "google_tasks_get":
+		// Hosted get_task identifies the task globally and does not accept the
+		// legacy task-list field.
+		delete(result, "tasklistId")
+	case "google_chat_messages":
+		if value, ok := args["space_name"]; ok {
+			result["conversationId"] = value
+			delete(result, "spaceName")
+		}
 	case "google_chat_search_conversations":
 		if value, ok := args["query"]; ok {
 			result["spaceNameQuery"] = value
@@ -373,7 +382,6 @@ var hostedReadArgumentAllowlist = map[string]map[string]bool{
 	"google_tasks_get":                 allowArgs("tasklist_id", "task_id"),
 	"google_tasks_list":                allowArgs("tasklist_id", "max_results", "page_token", "show_completed", "show_deleted", "show_hidden", "due_min", "due_max"),
 	"google_tasks_lists":               allowArgs("page_token"),
-	"google_chat_members":              allowArgs("space_name", "max_results", "page_token"),
 	"google_chat_messages":             allowArgs("space_name", "max_results", "page_token", "filter_", "order_by"),
 	"google_chat_search_conversations": allowArgs("query", "max_results", "page_token"),
 }

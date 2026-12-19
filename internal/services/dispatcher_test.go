@@ -420,6 +420,11 @@ func TestHostedReadArgsMapsTasksFilter(t *testing.T) {
 	if _, supported := hostedReadArgs("google_tasks_list", "list_tasks", map[string]any{"tasklist_id": "@default", "due_min": "2026-12-20"}); supported {
 		t.Fatal("legacy date bounds must remain on local Tasks REST")
 	}
+
+	task, supported := hostedReadArgs("google_tasks_get", "get_task", map[string]any{"tasklist_id": "@default", "task_id": "task-1"})
+	if !supported || task["taskId"] != "task-1" || task["tasklistId"] != nil {
+		t.Fatalf("Task get hosted arguments = %#v, supported = %v", task, supported)
+	}
 }
 
 func TestHostedReadArgsKeepsCalendarSuggestTimeLocal(t *testing.T) {
@@ -435,6 +440,16 @@ func TestHostedReadArgsKeepsCalendarSuggestTimeLocal(t *testing.T) {
 func TestUniversalDriveQueryUsesFullTextSyntax(t *testing.T) {
 	if got, want := universalDriveQuery("MCP's\\notes"), `fullText contains 'MCP\'s\\notes'`; got != want {
 		t.Fatalf("universal Drive query = %q, want %q", got, want)
+	}
+}
+
+func TestHostedReadArgsMapsChatConversationID(t *testing.T) {
+	args, supported := hostedReadArgs("google_chat_messages", "list_messages", map[string]any{"space_name": "spaces/abc", "max_results": 3})
+	if !supported || args["conversationId"] != "spaces/abc" || args["spaceName"] != nil || args["pageSize"] != 3 {
+		t.Fatalf("Chat message hosted arguments = %#v, supported = %v", args, supported)
+	}
+	if _, supported := hostedReadArgs("google_chat_members", "list_members", map[string]any{"space_name": "spaces/abc"}); supported {
+		t.Fatal("Chat members must remain on local REST because the hosted endpoint does not publish list_members")
 	}
 }
 
