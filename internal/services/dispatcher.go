@@ -204,7 +204,15 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 					break
 				}
 				if err == nil {
-					return normalizeLegacyResult(name, args, result), nil
+					normalized := normalizeLegacyResult(name, args, result)
+					if descriptor.Annotations.ReadOnly && isListTool(name) && !hasListEnvelope(normalized) {
+						local, localErr := d.callLocal(ctx, name, args)
+						if localErr != nil {
+							return nil, fmt.Errorf("hosted MCP %s returned no list items and local fallback failed: %w", name, localErr)
+						}
+						return attachLocalProvenance(normalizeLegacyResult(name, args, local), "hosted_malformed_result"), nil
+					}
+					return normalized, nil
 				}
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
@@ -249,6 +257,28 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 	}
 	result, err = d.callLocal(ctx, name, args)
 	return normalizeLegacyResult(name, args, result), err
+}
+
+func isListTool(name string) bool {
+	switch name {
+	case "google_drive_search", "google_drive_recent", "google_drive_shared_drives", "google_drive_changes", "google_drive_revisions", "google_drive_permissions", "google_drive_file_labels", "google_forms_list", "google_forms_responses", "google_gmail_search", "google_gmail_search_threads", "google_gmail_labels_list", "google_calendar_list", "google_calendar_search_events", "google_calendar_list_calendars", "google_people_contacts", "google_people_search", "google_people_search_contacts", "google_tasks_lists", "google_tasks_list", "google_chat_spaces", "google_chat_messages", "google_chat_members", "google_chat_search_conversations":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasListEnvelope(value any) bool {
+	object, ok := value.(map[string]any)
+	if !ok {
+		return false
+	}
+	items, ok := object["items"]
+	if !ok || items == nil {
+		return false
+	}
+	_, ok = items.([]any)
+	return ok
 }
 
 func isMutationTool(name string) bool {

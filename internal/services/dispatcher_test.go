@@ -213,6 +213,41 @@ func TestHostedV1OnlyEquivalentUsesFullEndpoint(t *testing.T) {
 	}
 }
 
+func TestHostedMalformedListFallsBackToLocalREST(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/mcp/v1":
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"provenance":{"backend":"hosted_mcp"}}}`))
+		case "/drive/v3/drives":
+			_, _ = w.Write([]byte(`{"drives":[{"id":"local-drive"}]}`))
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	manifest, err := registry.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := NewHostedRouter(client, manifest)
+	api := googleapi.New(client)
+	api.BaseURL = server.URL
+	result, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_shared_drives", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := result.(map[string]any)
+	if object["items"].([]any)[0].(map[string]any)["id"] != "local-drive" {
+		t.Fatalf("result = %#v", result)
+	}
+	provenance := object["provenance"].(map[string]any)
+	if provenance["fallback_reason"] != "hosted_malformed_result" {
+		t.Fatalf("provenance = %#v", provenance)
+	}
+}
+
 func TestHostedTransportFailureFallsBackToREST(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/drive/v3/files" {
