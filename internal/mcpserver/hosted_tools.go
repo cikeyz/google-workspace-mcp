@@ -18,11 +18,17 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 	}
 	for _, capability := range manifest.HostedBoundary.UniqueHostedOnlyCapabilities {
 		capability := capability
+		inputSchema := map[string]any{"type": "object", "additionalProperties": true}
+		if dispatcher != nil && dispatcher.Hosted != nil {
+			if discovered, ok := dispatcher.Hosted.HostedSchema(capability); ok {
+				inputSchema = discovered
+			}
+		}
 		server.MCP.AddTool(&mcp.Tool{
 			Name:        capability.ProposedName,
 			Title:       capability.ProposedName,
 			Description: capability.Notes,
-			InputSchema: map[string]any{"type": "object", "additionalProperties": true},
+			InputSchema: inputSchema,
 		}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return hostedOnlyHandler(ctx, request, server, dispatcher, capability)
 		})

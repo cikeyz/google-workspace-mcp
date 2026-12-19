@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/auth"
 	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
@@ -77,7 +79,13 @@ func defaultDispatcher() (*services.Dispatcher, error, func(context.Context) err
 	httpClient := auth.HTTPClient(context.Background(), source)
 	client := googleapi.New(httpClient)
 	client.UserAgent = "google-workspace-mcp-go/" + Version
-	return services.NewWithHosted(client, services.NewHostedRouter(httpClient, nil)), nil, func(ctx context.Context) error {
+	hostedRouter := services.NewHostedRouter(httpClient, nil)
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY")), "true") {
+		discoveryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = hostedRouter.DiscoverSchemas(discoveryCtx)
+		cancel()
+	}
+	return services.NewWithHosted(client, hostedRouter), nil, func(ctx context.Context) error {
 		_, err := source.Token()
 		return err
 	}

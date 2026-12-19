@@ -19,8 +19,23 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := mcpserver.New().RunStdio(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		fmt.Fprintln(os.Stderr, err)
+	args := os.Args[1:]
+	var runErr error
+	switch {
+	case len(args) > 0 && args[0] == "daemon":
+		address := os.Getenv("GOOGLE_WORKSPACE_MCP_DAEMON_ADDR")
+		runErr = mcpserver.New().RunDaemon(ctx, address)
+	case len(args) > 0 && args[0] == "shim":
+		endpoint := os.Getenv("GOOGLE_WORKSPACE_MCP_DAEMON_URL")
+		if endpoint == "" {
+			endpoint = "http://127.0.0.1:8765/mcp"
+		}
+		runErr = mcpserver.RunStdioShim(ctx, endpoint, os.Stdin, os.Stdout)
+	default:
+		runErr = mcpserver.New().RunStdio(ctx)
+	}
+	if runErr != nil && !errors.Is(runErr, context.Canceled) {
+		fmt.Fprintln(os.Stderr, runErr)
 		os.Exit(1)
 	}
 }

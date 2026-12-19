@@ -22,8 +22,9 @@ const (
 )
 
 var (
-	ErrNotFound  = errors.New("staged operation not found")
-	ErrDuplicate = errors.New("staged operation ID already exists")
+	ErrNotFound   = errors.New("staged operation not found")
+	ErrDuplicate  = errors.New("staged operation ID already exists")
+	ErrInProgress = errors.New("staged operation is already being committed")
 )
 
 // Operation is an in-memory mutation envelope. Stage never invokes Apply.
@@ -36,6 +37,8 @@ type Operation struct {
 	Preview    any
 	Checks     []string
 	StagedAt   time.Time
+	Failed     bool
+	LastError  string
 	Apply      func(context.Context) (any, error)
 	Revalidate func(context.Context) error
 }
@@ -58,6 +61,8 @@ type ListedOperation struct {
 	Preview     any       `json:"preview,omitempty"`
 	Checks      []string  `json:"checks,omitempty"`
 	StagedAt    time.Time `json:"staged_at"`
+	Failed      bool      `json:"failed,omitempty"`
+	LastError   string    `json:"last_error,omitempty"`
 }
 
 type ListEnvelope struct {
@@ -85,6 +90,7 @@ type Manager struct {
 	mu         sync.Mutex
 	operations map[string]Operation
 	order      []string
+	committing map[string]bool
 	ttl        time.Duration
 	capacity   int
 	now        func() time.Time
@@ -102,6 +108,7 @@ func New(ttl time.Duration, capacity int) *Manager {
 	}
 	return &Manager{
 		operations: make(map[string]Operation),
+		committing: make(map[string]bool),
 		ttl:        ttl,
 		capacity:   capacity,
 		now:        time.Now,
@@ -175,6 +182,8 @@ func (m *Manager) List() ListEnvelope {
 			Preview:     cloneValue(op.Preview),
 			Checks:      append([]string(nil), op.Checks...),
 			StagedAt:    op.StagedAt,
+			Failed:      op.Failed,
+			LastError:   op.LastError,
 		})
 	}
 	return ListEnvelope{Operations: result}
@@ -189,6 +198,9 @@ func (m *Manager) Cancel(id string) (CancelEnvelope, error) {
 	op, ok := m.operations[id]
 	if !ok {
 		return CancelEnvelope{}, ErrNotFound
+	}
+	if m.committing[id] {
+		return CancelEnvelope{}, ErrInProgress
 	}
 	m.removeLocked(id)
 	return CancelEnvelope{Cancelled: true, OperationID: id, Tool: op.Tool}, nil
@@ -208,6 +220,19 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 		m.mu.Unlock()
 		return CommitEnvelope{}, ErrNotFound
 	}
+	if m.committing == nil {
+		m.committing = make(map[string]bool)
+	}
+	if m.committing[id] {
+		m.mu.Unlock()
+		return CommitEnvelope{}, ErrInProgress
+	}
+	if op.Failed {
+		result := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "previous commit failed; inspect the recorded error and cancel or re-stage before trying again"}
+		m.audit(result)
+		m.mu.Unlock()
+		return result, nil
+	}
 	if cronWritesBlocked() {
 		result := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "writes are disabled for cron sessions"}
 		m.audit(result)
@@ -215,11 +240,21 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 		return result, nil
 	}
 	if op.Revalidate != nil {
-		if err := op.Revalidate(ctx); err != nil {
+		m.committing[id] = true
+		m.mu.Unlock()
+		err := op.Revalidate(ctx)
+		m.mu.Lock()
+		delete(m.committing, id)
+		if err != nil {
 			result := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "revalidation failed: " + err.Error()}
 			m.audit(result)
 			m.mu.Unlock()
 			return result, nil
+		}
+		op, ok = m.operations[id]
+		if !ok {
+			m.mu.Unlock()
+			return CommitEnvelope{}, ErrNotFound
 		}
 	}
 	if op.Apply == nil {
@@ -233,10 +268,24 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 		m.audit(result)
 		return result, nil
 	}
-	m.removeLocked(id)
+	// Keep the operation in the review queue while the remote call is in flight.
+	// This prevents a failed or ambiguous request from silently losing the only
+	// cancellation/review handle. The committing marker prevents duplicate
+	// concurrent applies.
+	m.committing[id] = true
 	m.mu.Unlock()
 
 	result, err := op.Apply(ctx)
+	m.mu.Lock()
+	delete(m.committing, id)
+	if err == nil {
+		m.removeLocked(id)
+	} else if current, exists := m.operations[id]; exists {
+		current.Failed = true
+		current.LastError = err.Error()
+		m.operations[id] = current
+	}
+	m.mu.Unlock()
 	if err != nil {
 		m.audit(CommitEnvelope{OperationID: id, Tool: op.Tool, Error: err.Error()})
 		return CommitEnvelope{}, err

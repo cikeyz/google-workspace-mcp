@@ -4,19 +4,24 @@ This repository is migrating the Google Workspace MCP from the Python v2.6 serve
 
 ## Runtime shape
 
-The Go implementation has one shared per-user daemon. T3 and OpenCode connect through thin stdio shims. Windows uses an owner-only named pipe and a single-instance mutex. The daemon owns OAuth state, Google API clients, hosted MCP routing, local REST gaps, staged writes, and audit records.
+The Go implementation supports one shared per-user daemon. Run `google-workspace daemon` to expose the MCP Streamable HTTP endpoint on the loopback address in `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` (default `127.0.0.1:8765`). T3 and OpenCode can use `google-workspace shim` as a thin newline-JSON stdio bridge, with `GOOGLE_WORKSPACE_MCP_DAEMON_URL` selecting the daemon endpoint. The daemon owns OAuth state, Google API clients, hosted MCP routing, local REST gaps, staged writes, and audit records. The default command remains a standalone stdio server for rollback and clients that do not use a daemon.
+
+For a VPS deployment, bind the daemon to the required interface and set
+`GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`. Non-loopback binds fail closed without this
+Bearer token. The shim sends the 2026-07-28 protocol header and preserves the
+session header when the server uses a stateful transport.
 
 The public surface preserves all existing `google_*` tool names and four prompts. Overlapping hosted capabilities route through one canonical tool. Hosted-only capabilities use stable `google_<product>_<action>` names. Backend selection and fallback reasons are returned as provenance metadata.
 
 ## Backend policy
 
-Hosted Google Workspace MCP is preferred for supported standard capabilities. Local REST is used for capabilities the hosted service does not expose. Automatic read fallback is limited to unsupported capabilities and genuine transport or upstream availability failures after bounded retry. Quota-triggered REST fallback requires explicit operator opt-in and remains read-only. Writes never auto-fail over after an uncertain response.
+Hosted Google Workspace MCP is preferred for supported standard capabilities. Local REST is used for capabilities the hosted service does not expose. Automatic read fallback is limited to unsupported capabilities and genuine transport or upstream availability failures after bounded retry. Quota-triggered REST fallback requires explicit operator opt-in and remains read-only. Writes never auto-fail over after an uncertain response. Set `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY=true` in a deployment that wants to refresh hosted `tools/list` schemas before registration. Discovery failures preserve the checked-in manifest schemas.
 
 The account boundary is user-level Workspace access. Admin, Vault, organization Directory, and other organization-only capabilities are excluded.
 
 ## Safety contract
 
-Mutating operations retain the existing stage, review, commit, and cancel flow. Stage performs no remote mutation. Commit revalidates current state before sending a request. Drive uploads keep private snapshots, checksum verification, timestamp checks, and ambiguous-response reconciliation.
+Mutating operations retain the existing stage, review, commit, and cancel flow. Stage performs no remote mutation. Commit revalidates current state before sending a request. Drive uploads use resumable sessions, bounded retries, pre-generated IDs where applicable, checksum verification, timestamp checks, and preserved failed operations for inspection or cancellation.
 
 ## Verification gates
 
@@ -29,7 +34,7 @@ The migration is ready for canary only after these checks pass.
 - Hosted MCP protocol negotiation and capability discovery
 - Quota and transport fallback classification tests
 - Drive upload and publication safety regressions
-- Windows named-pipe locking and concurrent-session tests
+- Loopback daemon binding, bearer auth, and concurrent-session tests
 - Go stdio discovery, read, and rollback checks
 - Release build, static analysis, vulnerability scan, and footprint measurements
 

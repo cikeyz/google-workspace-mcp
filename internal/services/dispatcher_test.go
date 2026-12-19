@@ -82,6 +82,38 @@ func TestHostedReadIsPrimary(t *testing.T) {
 	}
 }
 
+func TestHostedSchemaDiscoveryCachesInputSchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if request["method"] != "tools/list" {
+			t.Fatalf("method = %#v", request["method"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search_files","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}]}}`))
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	manifest, err := registry.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := NewHostedRouter(client, manifest)
+	if err := router.DiscoverSchemas(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	schema, ok := router.Schema("google_drive_search")
+	if !ok || schema["type"] != "object" {
+		t.Fatalf("schema = %#v, ok=%v", schema, ok)
+	}
+	properties, ok := schema["properties"].(map[string]any)
+	if !ok || properties["query"] == nil {
+		t.Fatalf("properties = %#v", schema["properties"])
+	}
+}
+
 func TestHostedV1OnlyEquivalentUsesFullEndpoint(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/mcp/v1" {

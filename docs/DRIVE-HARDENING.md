@@ -2,7 +2,8 @@
 
 Reviewed against the official Google Drive API v3 and Google Auth Platform
 documentation on **2026-11-22**. This guide applies to the Python MCP server
-in `server.py`, not to ChatGPT's separate Google Drive connector.
+in `server.py` and the compatible Go runtime under `internal/`, not to
+ChatGPT's separate Google Drive connector.
 
 ## Google Cloud Console checklist
 
@@ -215,8 +216,9 @@ in Cloud Console rather than assuming API use remains unconditionally free.
 
 The separate Google-hosted Workspace **MCP developer preview** has its own
 OAuth-agent configuration requirements. This repository uses the Drive v3
-REST API directly through a self-hosted stdio MCP and should not be assumed
-to be the Google-hosted preview endpoint.
+REST API directly through a self-hosted MCP that supports both stdio and
+Streamable HTTP, and should not be assumed to be the Google-hosted preview
+endpoint.
 
 ## Testing
 

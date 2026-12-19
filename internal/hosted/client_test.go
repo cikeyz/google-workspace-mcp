@@ -65,3 +65,24 @@ func TestCallReturnsTypedRPCError(t *testing.T) {
 		t.Fatalf("code = %d", rpc.Code)
 	}
 }
+
+func TestListToolsDecodesSchemas(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request Request
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if request.Method != "tools/list" {
+			t.Fatalf("method = %q", request.Method)
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search","description":"live","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}]}}`))
+	}))
+	defer server.Close()
+	tools, err := NewClient(server.URL).ListTools(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 1 || tools[0].Name != "search" || tools[0].InputSchema["type"] != "object" {
+		t.Fatalf("tools = %#v", tools)
+	}
+}

@@ -88,6 +88,44 @@ func TestRevalidationFailureRetainsPendingOperation(t *testing.T) {
 	}
 }
 
+func TestApplyFailureRetainsPendingOperationForReview(t *testing.T) {
+	m := New(time.Hour, 2)
+	attempts := 0
+	stage, err := m.Stage(Operation{
+		Tool: "write",
+		Apply: func(context.Context) (any, error) {
+			attempts++
+			return nil, errors.New("transport failed")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Commit(context.Background(), stage.OperationID); err == nil {
+		t.Fatal("failed apply unexpectedly succeeded")
+	}
+	if got := len(m.List().Operations); got != 1 {
+		t.Fatalf("operations after failure = %d, want 1", got)
+	}
+	failed := m.List().Operations[0]
+	if !failed.Failed || failed.LastError == "" {
+		t.Fatalf("failed operation state = %#v", failed)
+	}
+	second, err := m.Commit(context.Background(), stage.OperationID)
+	if err != nil || second.Error == "" {
+		t.Fatalf("second commit = %#v, err = %v", second, err)
+	}
+	if attempts != 1 {
+		t.Fatalf("second commit retried apply, attempts = %d", attempts)
+	}
+	if _, err := m.Cancel(stage.OperationID); err != nil {
+		t.Fatalf("cancel after failed apply = %v", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("apply attempts = %d, want 1", attempts)
+	}
+}
+
 func TestListPreservesStageOrderAndClonesReviewData(t *testing.T) {
 	m := New(time.Hour, 3)
 	preview := map[string]any{"nested": map[string]any{"value": "before"}}

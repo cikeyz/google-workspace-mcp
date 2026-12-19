@@ -65,6 +65,17 @@ type Response struct {
 	Provenance Provenance      `json:"provenance"`
 }
 
+// ToolSchema is the subset of the MCP tools/list descriptor used by the
+// compatibility layer. The schema is kept as an untyped object because hosted
+// products may add annotation fields between protocol revisions.
+type ToolSchema struct {
+	Name        string         `json:"name"`
+	Title       string         `json:"title,omitempty"`
+	Description string         `json:"description,omitempty"`
+	InputSchema map[string]any `json:"inputSchema,omitempty"`
+	Annotations map[string]any `json:"annotations,omitempty"`
+}
+
 type Provenance struct {
 	Backend        string `json:"backend"`
 	UpstreamTool   string `json:"upstream_tool,omitempty"`
@@ -219,6 +230,26 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 		return result, &RPCError{ErrorObject: *result.Error}
 	}
 	return result, nil
+}
+
+// ListTools discovers the hosted server's current tool schemas. A failed
+// discovery is returned to the caller so the compatibility layer can retain
+// its checked-in static schemas instead of exposing an incomplete surface.
+func (c *Client) ListTools(ctx context.Context) ([]ToolSchema, error) {
+	response, err := c.Call(ctx, "tools/list", nil, RequestMetadata{})
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Tools []ToolSchema `json:"tools"`
+	}
+	if len(response.Result) == 0 {
+		return nil, errors.New("hosted MCP tools/list returned an empty result")
+	}
+	if err := json.Unmarshal(response.Result, &result); err != nil {
+		return nil, fmt.Errorf("decode hosted MCP tools/list: %w", err)
+	}
+	return result.Tools, nil
 }
 
 func withMetadata(method string, params any, metadata RequestMetadata) any {

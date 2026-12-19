@@ -38,6 +38,9 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 	if d == nil || d.API == nil {
 		return nil, ErrUnavailable
 	}
+	if isMutationTool(name) {
+		return nil, ErrWriteRequiresStage
+	}
 	if d.Hosted != nil {
 		if descriptor, ok := d.Hosted.Descriptor(name); ok && descriptor.Routing.PreferredBackend == "hosted_mcp" {
 			if descriptor.Mutability == "write" || descriptor.Mutability == "local_write" {
@@ -81,6 +84,17 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 	return d.callLocal(ctx, name, args)
 }
 
+func isMutationTool(name string) bool {
+	switch name {
+	case "google_sheets_append", "google_sheets_create", "google_sheets_insert_dimension", "google_sheets_update",
+		"google_drive_comment_create", "google_drive_comment_reply", "google_drive_copy", "google_drive_create_file", "google_drive_create_folder", "google_drive_label_modify", "google_drive_metadata_update", "google_drive_permission_remove", "google_drive_replace_content", "google_drive_restore", "google_drive_revision_pin", "google_drive_share", "google_drive_shortcut", "google_drive_trash", "google_drive_update", "google_drive_upload",
+		"google_docs_append", "google_docs_create", "google_docs_update", "google_gmail_modify_labels", "google_gmail_send", "google_calendar_create", "google_calendar_delete", "google_calendar_patch", "google_calendar_respond", "google_slides_create", "google_slides_update", "google_tasks_create", "google_tasks_delete", "google_tasks_update", "google_chat_mark_read", "google_chat_mark_unread", "google_chat_send", "google_meet_create_space":
+		return true
+	default:
+		return false
+	}
+}
+
 func (d *Dispatcher) callLocalAfterHostedFailure(ctx context.Context, name string, args map[string]any, descriptor registry.LegacyTool, hostedErr error) (any, error) {
 	decision := fallback.Decide(fallback.Request{Operation: name, ReadOnly: descriptor.Annotations.ReadOnly, Attempts: d.Hosted.Policy().MaxRetries, Error: hostedErr}, fallback.Policy{MaxRetries: d.Hosted.Policy().MaxRetries, AllowQuotaRESTFallback: d.Hosted.Policy().AllowQuotaRESTFallback})
 	if decision.UseFallback {
@@ -117,6 +131,10 @@ func (d *Dispatcher) callLocal(ctx context.Context, name string, args map[string
 		return d.driveRecent(ctx, args)
 	case "google_drive_read_content":
 		return d.driveReadContent(ctx, args)
+	case "google_drive_download":
+		return d.driveDownload(ctx, args)
+	case "google_drive_revision_download":
+		return d.driveRevisionDownload(ctx, args)
 	case "google_sheets_metadata":
 		return d.sheetsMetadata(ctx, args)
 	case "google_sheets_read":
@@ -141,6 +159,8 @@ func (d *Dispatcher) callLocal(ctx context.Context, name string, args map[string
 		return d.gmailLabelsList(ctx, args)
 	case "google_gmail_search_threads":
 		return d.gmailSearchThreads(ctx, args)
+	case "google_gmail_attachment_download":
+		return d.gmailAttachmentDownload(ctx, args)
 	case "google_calendar_list":
 		return d.calendarList(ctx, args)
 	case "google_calendar_get":
@@ -151,6 +171,8 @@ func (d *Dispatcher) callLocal(ctx context.Context, name string, args map[string
 		return d.calendarListCalendars(ctx, args)
 	case "google_calendar_search_events":
 		return d.calendarSearchEvents(ctx, args)
+	case "google_calendar_suggest_time":
+		return d.calendarSuggestTime(ctx, args)
 	case "google_people_contacts":
 		return d.peopleContacts(ctx, args)
 	case "google_people_search":
@@ -198,6 +220,28 @@ func (d *Dispatcher) CallHostedCapability(ctx context.Context, capability regist
 		return nil, fmt.Errorf("hosted MCP %s: %w", capability.ProposedName, err)
 	}
 	return result, nil
+}
+
+// AllocateDriveFileID reserves a Drive file ID without creating a remote
+// file. Staged uploads use the ID to make an ambiguous commit inspectable and
+// avoid silently creating a second file after a transport failure.
+func (d *Dispatcher) AllocateDriveFileID(ctx context.Context) (string, error) {
+	if d == nil || d.API == nil {
+		return "", ErrUnavailable
+	}
+	result, err := d.get(ctx, "/drive/v3/files/generateIds", url.Values{"count": {"1"}, "space": {"drive"}, "supportsAllDrives": {"true"}})
+	if err != nil {
+		return "", err
+	}
+	ids, ok := result["ids"].([]any)
+	if !ok || len(ids) == 0 {
+		return "", errors.New("Drive did not return a pre-generated file ID")
+	}
+	id := strings.TrimSpace(fmt.Sprint(ids[0]))
+	if id == "" {
+		return "", errors.New("Drive returned an empty pre-generated file ID")
+	}
+	return id, nil
 }
 
 func (d *Dispatcher) get(ctx context.Context, path string, query url.Values) (map[string]any, error) {

@@ -35,12 +35,18 @@ func addManifestTools(server *Server, dispatcher *services.Dispatcher) error {
 			DestructiveHint: boolPointer(descriptor.Annotations.Destructive),
 			OpenWorldHint:   boolPointer(descriptor.Annotations.OpenWorld),
 		}
+		inputSchema := registry.InputSchema(descriptor)
+		if dispatcher != nil && dispatcher.Hosted != nil {
+			if discovered, ok := dispatcher.Hosted.Schema(name); ok {
+				inputSchema = discovered
+			}
+		}
 		server.MCP.AddTool(&mcp.Tool{
 			Name:        name,
 			Title:       descriptor.Title,
 			Description: description,
 			Annotations: annotations,
-			InputSchema: registry.InputSchema(descriptor),
+			InputSchema: inputSchema,
 		}, manifestHandler(descriptor, server, dispatcher))
 	}
 	return nil
@@ -59,7 +65,8 @@ func manifestHandler(descriptor registry.LegacyTool, server *Server, dispatcher 
 			}
 		}
 		if name == "google_auth_status" {
-			status := map[string]any{"authenticated": dispatcher != nil, "backend": "google_rest"}
+			authenticated := dispatcher != nil && dispatcher.API != nil
+			status := map[string]any{"authenticated": authenticated, "backend": "google_rest"}
 			if server != nil && server.AuthError != "" {
 				status["authenticated"] = false
 				status["error"] = server.AuthError
@@ -76,11 +83,31 @@ func manifestHandler(descriptor registry.LegacyTool, server *Server, dispatcher 
 			return toolError(services.ErrUnavailable), nil
 		}
 		if descriptor.Mutability == "write" {
+			previewArguments := make(map[string]any, len(arguments))
+			for key, value := range arguments {
+				previewArguments[key] = value
+			}
+			if dispatcher.API != nil && (name == "google_drive_upload" || name == "google_drive_create_file") {
+				allocatedID, allocationErr := dispatcher.AllocateDriveFileID(ctx)
+				if allocationErr != nil {
+					return toolError(fmt.Errorf("reserve Drive file ID: %w", allocationErr)), nil
+				}
+				arguments["__allocated_file_id"] = allocatedID
+			}
+			apply := func(applyCtx context.Context) (any, error) {
+				return dispatcher.Apply(applyCtx, name, arguments)
+			}
+			revalidate, revalidationChecks, err := dispatcher.BuildRevalidator(ctx, name, arguments)
+			if err != nil {
+				return toolError(err), nil
+			}
 			envelope, err := server.Staged.Stage(staging.Operation{
-				Tool:    name,
-				Args:    arguments,
-				Preview: map[string]any{"tool": name, "arguments": arguments},
-				Checks:  []string{"no remote mutation performed", "commit handler pending for this Go port"},
+				Tool:       name,
+				Args:       arguments,
+				Preview:    map[string]any{"tool": name, "arguments": previewArguments},
+				Checks:     append(append([]string{"no remote mutation performed at stage"}, descriptor.StagedWrite.SafetyInvariants...), revalidationChecks...),
+				Apply:      apply,
+				Revalidate: revalidate,
 			})
 			if err != nil {
 				return toolError(err), nil

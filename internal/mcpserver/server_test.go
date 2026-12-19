@@ -122,7 +122,7 @@ func TestManifestWritesAreStagedBeforeDispatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	manager := staging.New(staging.DefaultTTL, staging.DefaultCapacity)
-	dispatcher := services.New(googleapi.New(http.DefaultClient))
+	dispatcher := services.New(nil)
 	server := NewWithManagerAndDispatcher(manager, dispatcher, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.MCP.Connect(ctx, serverTransport, nil)
@@ -159,14 +159,11 @@ func TestManifestWritesAreStagedBeforeDispatch(t *testing.T) {
 		Name:      "google_write_commit",
 		Arguments: map[string]any{"operation_id": operations[0].OperationID},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if commit.IsError {
-		t.Fatalf("commit result is error: %#v", commit)
+	if err == nil && (commit == nil || !commit.IsError) {
+		t.Fatal("commit without configured API unexpectedly succeeded")
 	}
 	if len(manager.List().Operations) != 1 {
-		t.Fatal("unsupported commit removed the staged operation")
+		t.Fatal("failed commit consumed the staged operation")
 	}
 }
 

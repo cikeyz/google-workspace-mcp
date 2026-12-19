@@ -17,6 +17,7 @@ import (
 type HostedRouter struct {
 	clients     map[string]*hosted.Client
 	descriptors map[string]registry.LegacyTool
+	schemas     map[string]map[string]map[string]any
 	policy      HostedPolicy
 }
 
@@ -35,6 +36,7 @@ func NewHostedRouter(httpClient *http.Client, manifest *registry.Manifest) *Host
 	router := &HostedRouter{
 		clients:     make(map[string]*hosted.Client),
 		descriptors: make(map[string]registry.LegacyTool),
+		schemas:     make(map[string]map[string]map[string]any),
 		policy: HostedPolicy{
 			MaxRetries:             2,
 			AllowQuotaRESTFallback: strings.EqualFold(os.Getenv("GOOGLE_WORKSPACE_MCP_QUOTA_REST_FALLBACK"), "true"),
@@ -56,6 +58,89 @@ func NewHostedRouter(httpClient *http.Client, manifest *registry.Manifest) *Host
 		}
 	}
 	return router
+}
+
+// DiscoverSchemas refreshes the hosted tools/list cache. Static manifest
+// schemas remain authoritative when a product is unavailable or returns an
+// invalid descriptor. The cache is keyed by product endpoint and upstream
+// tool, so /mcp/v1 and /mcp/v1self can evolve independently.
+func (r *HostedRouter) DiscoverSchemas(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	var firstErr error
+	for endpoint, client := range r.clients {
+		tools, err := client.ListTools(ctx)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		productSchemas := make(map[string]map[string]any, len(tools))
+		for _, tool := range tools {
+			if strings.TrimSpace(tool.Name) == "" || len(tool.InputSchema) == 0 {
+				continue
+			}
+			productSchemas[tool.Name] = cloneSchema(tool.InputSchema)
+		}
+		if len(productSchemas) > 0 {
+			r.schemas[endpoint] = productSchemas
+		}
+	}
+	return firstErr
+}
+
+// Schema returns a discovered schema for a canonical legacy tool when one of
+// its hosted equivalents has published a compatible descriptor.
+func (r *HostedRouter) Schema(name string) (map[string]any, bool) {
+	if r == nil {
+		return nil, false
+	}
+	descriptor, ok := r.descriptors[name]
+	if !ok {
+		return nil, false
+	}
+	for _, equivalent := range descriptor.Routing.HostedEquivalents {
+		for _, endpoint := range equivalent.Endpoints {
+			if schemas, ok := r.schemas[equivalent.Product+endpoint]; ok {
+				if schema, ok := schemas[equivalent.Tool]; ok {
+					return cloneSchema(schema), true
+				}
+			}
+		}
+	}
+	return nil, false
+}
+
+// HostedSchema returns a discovered schema for a hosted-only capability.
+func (r *HostedRouter) HostedSchema(capability registry.UniqueHostedCapability) (map[string]any, bool) {
+	if r == nil {
+		return nil, false
+	}
+	for _, endpoint := range capability.Endpoints {
+		if schemas, ok := r.schemas[capability.Product+endpoint]; ok {
+			if schema, ok := schemas[capability.UpstreamTool]; ok {
+				return cloneSchema(schema), true
+			}
+		}
+	}
+	return nil, false
+}
+
+func cloneSchema(input map[string]any) map[string]any {
+	if input == nil {
+		return nil
+	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		return nil
+	}
+	var output map[string]any
+	if err := json.Unmarshal(data, &output); err != nil {
+		return nil
+	}
+	return output
 }
 
 func (r *HostedRouter) Descriptor(name string) (registry.LegacyTool, bool) {

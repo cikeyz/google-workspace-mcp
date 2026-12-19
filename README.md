@@ -86,13 +86,19 @@ Drive v3 security and timestamp uploads: [Drive hardening and Cloud Console chec
 ```mermaid
 flowchart LR
   Client[MCP client] --> Stdio[MCP stdio]
+  Remote[MCP client or VPS caller] --> HTTP[Streamable HTTP 2026-07-28]
   Stdio --> Tools[90 legacy + 45 hosted Workspace tools + 4 prompts]
+  HTTP --> Tools
   Tools --> Stage[Staged-write gate]
   Stage --> Google[Google APIs]
   Tools --> State[(State home)]
   State --> Token[OAuth token + client]
   State --> Audit[Audit log]
 ```
+
+The Go runtime preserves the Python tool surface and is the lighter deployment
+path. It supports standalone stdio, a shared Streamable HTTP daemon, and a thin
+stdio shim that forwards to that daemon.
 
 ## Quick start
 
@@ -139,6 +145,26 @@ python setup/setup.py --auth-url
 python setup/setup.py --auth-code '<paste-the-redirect-url>'
 python setup/tests/verify_server.py
 ```
+
+### Go runtime and shared daemon
+
+Build the native runtime after OAuth state exists in `GOOGLE_WORKSPACE_HOME`:
+
+```powershell
+go build -o bin/google-workspace.exe ./cmd/google-workspace
+.\bin\google-workspace.exe version
+```
+
+Run the default standalone stdio server with `bin/google-workspace.exe`. For a
+shared local daemon, run `bin/google-workspace.exe daemon`. It listens on
+`127.0.0.1:8765` by default. A client that must keep stdio can run
+`bin/google-workspace.exe shim`, with `GOOGLE_WORKSPACE_MCP_DAEMON_URL` pointing
+to the daemon's `/mcp` endpoint.
+
+For a VPS, set `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` to the intended bind address
+and set `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`. Non-loopback binds are rejected
+without the token. Put TLS and any additional network policy in the VPS
+reverse proxy.
 
 Testing-mode OAuth clients need weekly re-consent unless the app is verified.
 
@@ -241,6 +267,10 @@ Empty results are `{"items": [], "has_more": false}`, never an error.
 | `GOOGLE_TOKEN_PATH` | `<state>/google_token.json` | OAuth token override |
 | `GOOGLE_CLIENT_SECRET_PATH` | `<state>/google_client_secret.json` | OAuth client override |
 | `GOOGLE_DOWNLOAD_DIR` | `<state>/downloads/google` | Download target |
+| `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` | `127.0.0.1:8765` | Streamable HTTP daemon bind address |
+| `GOOGLE_WORKSPACE_MCP_DAEMON_URL` | `http://127.0.0.1:8765/mcp` | stdio shim target |
+| `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` | Empty | Bearer token required for non-loopback daemon binds |
+| `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY` | `false` | Refresh hosted `tools/list` schemas before registration |
 | `GOOGLE_REDIRECT_URI` | `http://localhost:1` | OAuth redirect override |
 | `GW_FIXTURE_DOC_ID` | Empty | Test fixture: readable Doc |
 | `GW_FIXTURE_FORM_ID` | Empty | Test fixture: readable Form |
@@ -248,7 +278,9 @@ Empty results are `{"items": [], "has_more": false}`, never an error.
 
 ## Transport and security
 
-Stdio only. No listening ports, no network surface beyond Google's own APIs.
+Standalone mode uses stdio and opens no listening port. Daemon mode exposes
+MCP Streamable HTTP for shared local or VPS use. Non-loopback daemon binds
+require `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`.
 
 - `state/` holds a Gmail-capable OAuth grant. Keep the directory
   user-private and never commit it (already in `.gitignore`).

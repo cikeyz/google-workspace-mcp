@@ -76,3 +76,38 @@ func TestAPIErrorBodyIsJSON(t *testing.T) {
 		t.Fatal("body was not retained as JSON")
 	}
 }
+
+func TestResumableUploadUsesSessionAndContentRange(t *testing.T) {
+	starts, chunks := 0, 0
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Query().Get("uploadType") == "resumable":
+			starts++
+			if r.Header.Get("X-Upload-Content-Length") != "5" {
+				t.Fatalf("upload length = %q", r.Header.Get("X-Upload-Content-Length"))
+			}
+			w.Header().Set("Location", server.URL+"/session")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/session":
+			chunks++
+			if got := r.Header.Get("Content-Range"); got != "bytes 0-4/5" {
+				t.Fatalf("content range = %q", got)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"file-1"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := New(server.Client())
+	client.BaseURL = server.URL
+	result, err := client.ResumableUpload(context.Background(), http.MethodPost, "/drive/v3/files", nil, map[string]any{"name": "demo"}, "text/plain", []byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if starts != 1 || chunks != 1 || result["id"] != "file-1" {
+		t.Fatalf("starts=%d chunks=%d result=%#v", starts, chunks, result)
+	}
+}
