@@ -39,7 +39,7 @@ type tokenEnvelope struct {
 	Scopes           []string `json:"scopes"`
 }
 
-// LoadTokenSource reads the existing Python-compatible credential files from
+// LoadTokenSource reads the existing OAuth credential files from
 // the resolved state directory. It never logs token or client-secret values.
 func LoadTokenSource(ctx context.Context, paths state.Paths) (oauth2.TokenSource, error) {
 	secret, err := readClient(paths.ClientSecret)

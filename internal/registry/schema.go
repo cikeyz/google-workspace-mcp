@@ -4,7 +4,7 @@ import "strings"
 
 // InputSchema converts the deterministic manifest parameter list into the
 // draft JSON schema consumed by the MCP SDK. It deliberately keeps the source
-// names, including the legacy range_ spelling used by the Python server.
+// names, including the legacy range_ spelling retained for compatibility.
 func InputSchema(tool LegacyTool) map[string]any {
 	properties := make(map[string]any, len(tool.Parameters))
 	required := make([]string, 0, len(tool.Parameters))

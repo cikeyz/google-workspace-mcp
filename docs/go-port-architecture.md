@@ -1,8 +1,8 @@
 # Go workspace MCP architecture
 
-The Google Workspace MCP runtime is implemented in Go. The original Python v2.6
-server remains in the repository as manifest provenance and rollback material,
-but it is not part of the Go runtime or deployment path.
+The Google Workspace MCP runtime is implemented entirely in Go. The checked-in
+manifest is the authoritative compatibility inventory and is embedded into the
+binary at build time.
 
 ## Runtime shape
 
@@ -32,7 +32,7 @@ Mutating operations retain the existing stage, review, commit, and cancel flow. 
 The migration is ready for canary only after these checks pass.
 
 - Exact registration parity for the existing tools and prompts
-- Deterministic manifest parity against the Python source
+- Deterministic manifest validation from the embedded Go inventory
 - OAuth token compatibility and refresh behavior
 - Staging, cancellation, revalidation, and redacted audit tests
 - Hosted MCP protocol negotiation and capability discovery

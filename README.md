@@ -36,9 +36,8 @@
 > ID-prefixed for collision safety. See [v2.6 migration notes](docs/DRIVE-HARDENING.md).
 >
 > v2.1 changed all list tools from bare arrays to cursor envelopes
-> (`items`, `next_page_token`, `has_more`). See
-> [`docs/MIGRATION-v2.md`](docs/MIGRATION-v2.md). Pin the `v2.0` tag to stay
-> on the old shapes.
+> (`items`, `next_page_token`, `has_more`). The Go runtime preserves those
+> envelopes and the compatibility notes live in `docs/go-port-inventory.md`.
 
 ## Why this server
 
@@ -98,9 +97,9 @@ flowchart LR
 
 The Go runtime preserves the existing tool surface and is the native deployment
 path. It supports standalone stdio, a shared Streamable HTTP daemon, and a thin
-stdio shim that forwards to that daemon. The original Python files remain in the
-repository as migration provenance and rollback material. They are not required
-to run the Go server.
+stdio shim that forwards to that daemon. The repository contains only the Go
+runtime and its compatibility manifest. The runtime is the sole supported
+deployment path.
 
 ## Quick start
 
@@ -311,11 +310,19 @@ Released under the [MIT License](LICENSE).
 
 ## Contributing
 
-1. Fork the project
-2. Create your feature branch (`git checkout -b feature/my-change`)
-3. Commit your changes (`git commit -m 'Add my change'`)
-4. Push to the branch (`git push origin feature/my-change`)
-5. Open a Pull Request
+1. Branch from `master`. Use `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, or
+   `chore/<topic>` and keep one focused change per pull request.
+2. Use conventional commit and pull request titles such as `feat: add ...`,
+   `fix: correct ...`, `docs: update ...`, or `chore: maintain ...`.
+3. Complete the repository pull request template with the problem, solution,
+   changelog, traceability, test results, safety impact, and any unverified
+   checks.
+4. Run `go test -count=1 ./...`, `go vet ./...`, `go build ./...`,
+   `gofmt -l .`, and `git diff --check` before pushing.
+5. Open a ready-for-review pull request. Address every review comment and
+   squash-merge only after the required checks pass.
+6. Do not add credentials, generated state, or AI attribution to commits or
+   pull request text.
 
 Reads are free to add. Anything mutating must fit the staged-write protocol
 (stage, preview, single-use commit) and include focused Go regression coverage.

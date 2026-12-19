@@ -1,13 +1,13 @@
 # Go Port Inventory and Compatibility Manifest
 
-This document records the Python v2.6 compatibility surface, the documented GA hosted Google Workspace MCP boundary, the overlap policy, and backend routing metadata for the Go migration.
+This document records the Go compatibility surface, the documented GA hosted Google Workspace MCP boundary, the overlap policy, and backend routing metadata for the native runtime.
 
 ## Source Baseline
 
-- Source file: `server.py` (Python v2.6, server name `google-workspace`)
-- Normalized LF SHA-256: `f9c86913bb92eb8a1b832d7ea97028c09f73228934f379063ce731bbab079a96`
+- Runtime: Go 1.27, server name `google-workspace`
+- Source of truth: `internal/registry/manifest.json`
 - Machine-readable manifest: `internal/registry/manifest.json` (schema `1.0.0`)
-- Deterministic generator: `scripts/google-workspace-manifest.py` (stdlib AST only, no credentials, no network calls)
+- Generator: Go source and `go:embed`; no credentials or network calls are required
 - Legacy tools: `90` across `14` service groups (`38` staged writes, `28` with commit revalidation)
 - Legacy prompts: `4` (`find_anything`, `prep_meeting_brief`, `summarize_thread`, `triage_inbox`)
 - Legacy tools with GA hosted overlap: `53` covering `55` GA hosted tools
@@ -15,7 +15,7 @@ This document records the Python v2.6 compatibility surface, the documented GA h
 
 ## Verification Boundary
 
-All legacy tool and prompt entries are extracted directly from the checked-out Python v2.6 `server.py` AST. All hosted Google Workspace MCP product endpoints, tool counts, and endpoint availability (`/mcp/v1` vs `/mcp/v1self`) are grounded in official Google developer documentation (`documents/developers.google.com/workspace/guides/mcp-server-tools` and `documents/developers.google.com/workspace/guides/configure-mcp-servers`).
+All legacy tool and prompt entries are preserved in the checked-in Go manifest. All hosted Google Workspace MCP product endpoints, tool counts, and endpoint availability (`/mcp/v1` vs `/mcp/v1self`) are grounded in official Google developer documentation (`documents/developers.google.com/workspace/guides/mcp-server-tools` and `documents/developers.google.com/workspace/guides/configure-mcp-servers`).
 
 This manifest makes no claim of live hosted MCP runtime access. The Go runtime can perform bounded hosted protocol negotiation and `tools/list` discovery when enabled, but OAuth scope behavior, elicitation handling, and live hosted results remain separate verification gates (`hosted_boundary.verification_status = "documented_only"`).
 
@@ -25,7 +25,7 @@ The Go server currently registers all `90` legacy tools, all `4` prompts, and th
 
 Read-only legacy calls use hosted MCP first when a configured equivalent exists. The local REST dispatcher handles hosted gaps and retries read-only transport failures before falling back. Quota fallback remains disabled unless `GOOGLE_WORKSPACE_MCP_QUOTA_REST_FALLBACK=true` is set. Every legacy mutation is staged, and all `38` legacy writes now have concrete local REST apply handlers. Drive uploads and replacements use resumable sessions with bounded retries and checksum verification. Failed commits remain staged for inspection or cancellation, and staged targets are revalidated when a supported snapshot is available.
 
-The Go runtime exposes standalone stdio plus a shared Streamable HTTP daemon and newline-JSON stdio shim. Python remains the rollback implementation. Live hosted OAuth, quota behavior, and Google-side mutation results still require an authenticated canary because this repository does not claim those network checks from offline tests.
+The Go runtime exposes standalone stdio plus a shared Streamable HTTP daemon and newline-JSON stdio shim. Live hosted OAuth, quota behavior, and Google-side mutation results still require an authenticated canary because this repository does not claim those network checks from offline tests.
 
 ## Overlap Policy and Backend Routing
 
@@ -241,20 +241,15 @@ These capabilities exist in GA hosted Google Workspace MCP servers, fall within 
 
 ## Regeneration and Verification
 
-Regenerate `internal/registry/manifest.json` from `server.py` (no credentials or network calls):
+Validate the embedded manifest and runtime packages (no credentials or network calls):
 
 ```bash
-python scripts/google-workspace-manifest.py
+go test ./internal/registry
 ```
 
-Check that the committed manifest matches `server.py` byte-for-byte:
+Run the complete offline validation suite:
 
 ```bash
-python scripts/google-workspace-manifest.py --check
-```
-
-Run Go registry validation and determinism tests once `go.mod` is present on the integration branch:
-
-```bash
-go test -v ./internal/registry
+go test ./...
+go vet ./...
 ```

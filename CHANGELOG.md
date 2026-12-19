@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased - native Go runtime
+
+- Removed the retired legacy runtime, setup helpers, manifest generator, and
+  legacy-only documentation and tests after preserving an external workspace
+  backup.
+- Made the Go manifest authoritative and documented the supported stdio,
+  Streamable HTTP daemon, and stdio shim transports.
+- Added a pull request template with traceability, safety, and Go validation
+  requirements.
+
 ## v2.6.0 (2026-11-22) — Drive v3 hardening and timestamp metadata
 
 **BREAKING (Drive-only):** `google_drive_share` no longer permits public link

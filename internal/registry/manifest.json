@@ -2,10 +2,9 @@
   "schema_version": "1.0.0",
   "source": {
     "server_name": "google-workspace",
-    "python_version_label": "2.6",
-    "source_file": "server.py",
-    "source_sha256_lf": "f9c86913bb92eb8a1b832d7ea97028c09f73228934f379063ce731bbab079a96",
-    "generator": "scripts/google-workspace-manifest.py"
+    "runtime_version": "go-1.27",
+    "source_file": "internal/registry/manifest.json",
+    "generator": "go:embed"
   },
   "counts": {
     "legacy_tools": 90,

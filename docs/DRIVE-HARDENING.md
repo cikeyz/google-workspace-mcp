@@ -1,8 +1,8 @@
 # Drive v3 hardening and timestamp uploads
 
 Reviewed against the official Google Drive API v3 and Google Auth Platform
-documentation on **2026-11-22**. This guide applies to the Python MCP server
-in `server.py` and the compatible Go runtime under `internal/`, not to
+documentation on **2026-11-22**. This guide applies to the Go MCP runtime under
+`cmd/` and `internal/`, not to
 ChatGPT's separate Google Drive connector.
 
 ## Google Cloud Console checklist
@@ -15,7 +15,7 @@ ChatGPT's separate Google Drive connector.
    app's audience, consent screen, and requested scope. For a personal local
    app, use the narrowest scopes that meet your requirements.
 4. The existing full-Workspace toolset requests
-   `https://www.googleapis.com/auth/drive` in `setup/setup.py`.
+   `https://www.googleapis.com/auth/drive` in the runtime's OAuth scope set.
    No additional OAuth scope is required for timestamp metadata or for the
    changed Drive v3 operations. **This is a restricted scope**. A focused
    uploader may instead use `drive.file`, which grants access to files
@@ -225,14 +225,13 @@ endpoint.
 Offline regression tests:
 
 ```sh
-python -m unittest discover -s setup/tests -p test_drive_unit.py -v
+go test ./internal/services ./internal/mcpserver -run 'Drive|Download|Mutation' -v
 ```
 
-CI installs the pinned Python dependencies and runs these without
-connecting to Google. The separate `setup/tests/test_server.py` exercises
-real Workspace APIs and must only be run deliberately with disposable
-fixtures and explicit credentials; it is not executed in public CI. Cleanup
-uses the IDs returned when the current run created the fixtures.
+CI runs these tests without connecting to Google. Authenticated Google API
+checks require disposable fixtures and explicit credentials and are kept out
+of public CI. Cleanup uses the IDs returned when the current run created the
+fixtures.
 
 ## Sources
 

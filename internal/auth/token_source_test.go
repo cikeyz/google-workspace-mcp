@@ -11,7 +11,7 @@ import (
 	"github.com/cikeyz/google-workspace-mcp/internal/state"
 )
 
-func TestLoadTokenSourceReadsPythonCompatibleFiles(t *testing.T) {
+func TestLoadTokenSourceReadsCompatibleCredentialFiles(t *testing.T) {
 	dir := t.TempDir()
 	paths := state.Paths{Home: dir, Token: filepath.Join(dir, "google_token.json"), ClientSecret: filepath.Join(dir, "google_client_secret.json")}
 	if err := os.WriteFile(paths.ClientSecret, []byte(`{"installed":{"client_id":"client-id","client_secret":"client-secret","token_uri":"https://oauth.example/token"}}`), 0o600); err != nil {

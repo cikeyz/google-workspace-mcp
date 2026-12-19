@@ -12,8 +12,8 @@ import (
 //go:embed manifest.json
 var rawManifestJSON []byte
 
-// Manifest captures the Python v2.6 compatibility inventory, hosted GA boundary,
-// overlap policy, and backend routing metadata for the Go migration.
+// Manifest captures the Go tool inventory, hosted GA boundary, overlap policy,
+// and backend routing metadata for the Google Workspace runtime.
 type Manifest struct {
 	SchemaVersion  string         `json:"schema_version"`
 	Source         SourceMeta     `json:"source"`
@@ -25,13 +25,12 @@ type Manifest struct {
 	LegacyPrompts  []LegacyPrompt `json:"legacy_prompts"`
 }
 
-// SourceMeta identifies the checked-out Python source used to build the manifest.
+// SourceMeta identifies the runtime inventory used to build the manifest.
 type SourceMeta struct {
-	ServerName         string `json:"server_name"`
-	PythonVersionLabel string `json:"python_version_label"`
-	SourceFile         string `json:"source_file"`
-	SourceSHA256LF     string `json:"source_sha256_lf"`
-	Generator          string `json:"generator"`
+	ServerName     string `json:"server_name"`
+	RuntimeVersion string `json:"runtime_version"`
+	SourceFile     string `json:"source_file"`
+	Generator      string `json:"generator"`
 }
 
 // Counts records deterministic summary totals across legacy and hosted surfaces.
@@ -129,7 +128,7 @@ type UniqueHostedCapability struct {
 	Notes              string   `json:"notes"`
 }
 
-// LegacyTool describes one tool enumerated from Python v2.6 server.py.
+// LegacyTool describes one tool preserved from the original public surface.
 type LegacyTool struct {
 	Name              string          `json:"name"`
 	Title             string          `json:"title"`
@@ -145,7 +144,7 @@ type LegacyTool struct {
 	Routing           ToolRouting     `json:"routing"`
 }
 
-// ToolAnnotations mirrors MCP ToolAnnotations from server.py.
+// ToolAnnotations mirrors MCP ToolAnnotations from the original public surface.
 type ToolAnnotations struct {
 	ReadOnly    bool `json:"read_only"`
 	Destructive bool `json:"destructive"`
@@ -161,7 +160,7 @@ type StagedWriteInfo struct {
 	SafetyInvariants []string `json:"safety_invariants"`
 }
 
-// ParameterSpec describes a tool or prompt parameter from the Python signature.
+// ParameterSpec describes a tool or prompt parameter from the compatibility manifest.
 type ParameterSpec struct {
 	Name     string `json:"name"`
 	Type     string `json:"type"`
@@ -186,7 +185,7 @@ type HostedEquivalent struct {
 	Endpoints []string `json:"endpoints"`
 }
 
-// LegacyPrompt describes one prompt enumerated from Python v2.6 server.py.
+// LegacyPrompt describes one prompt preserved from the original public surface.
 type LegacyPrompt struct {
 	Name       string          `json:"name"`
 	SourceLine int             `json:"source_line"`
@@ -226,9 +225,6 @@ func Validate(m *Manifest) error {
 	}
 	if m.SchemaVersion == "" {
 		return errors.New("manifest schema_version is empty")
-	}
-	if m.Source.SourceSHA256LF == "" {
-		return errors.New("manifest source_sha256_lf is empty")
 	}
 	if len(m.LegacyTools) != m.Counts.LegacyTools {
 		return fmt.Errorf("legacy_tools count mismatch: len=%d counts=%d", len(m.LegacyTools), m.Counts.LegacyTools)

@@ -1,10 +1,6 @@
 package registry
 
 import (
-	"bytes"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,8 +12,8 @@ func TestLoadAndExpectedCounts(t *testing.T) {
 		t.Fatalf("Load() failed: %v", err)
 	}
 
-	if m.Source.PythonVersionLabel != "2.6" {
-		t.Fatalf("python_version_label = %q, want %q", m.Source.PythonVersionLabel, "2.6")
+	if m.Source.RuntimeVersion != "go-1.27" {
+		t.Fatalf("runtime_version = %q, want %q", m.Source.RuntimeVersion, "go-1.27")
 	}
 	if m.Counts.LegacyTools != 90 {
 		t.Fatalf("legacy_tools = %d, want 90", m.Counts.LegacyTools)
@@ -188,7 +184,7 @@ func TestLookupHelpersAndHardeningInvariants(t *testing.T) {
 	}
 }
 
-func TestInputSchemaNormalizesPythonUnions(t *testing.T) {
+func TestInputSchemaNormalizesLegacyUnions(t *testing.T) {
 	m, err := Load()
 	if err != nil {
 		t.Fatal(err)
@@ -210,56 +206,4 @@ func TestInputSchemaNormalizesPythonUnions(t *testing.T) {
 	if showCompleted["type"] != "boolean" {
 		t.Fatalf("show_completed type = %#v", showCompleted["type"])
 	}
-}
-
-func TestManifestDeterminismAgainstPythonSource(t *testing.T) {
-	raw := RawManifestJSON()
-	if bytes.Contains(raw, []byte("\r\n")) {
-		t.Fatal("embedded manifest.json must use LF line endings")
-	}
-
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
-	}
-	serverPath := filepath.Join(repoRoot, "server.py")
-	scriptPath := filepath.Join(repoRoot, "scripts", "google-workspace-manifest.py")
-	if _, err := os.Stat(serverPath); err != nil {
-		t.Skipf("server.py not present at %s: %v", serverPath, err)
-	}
-	if _, err := os.Stat(scriptPath); err != nil {
-		t.Skipf("generator script not present at %s: %v", scriptPath, err)
-	}
-
-	pythonBin := findPython()
-	if pythonBin == "" {
-		t.Skip("python3/python not available in PATH")
-	}
-
-	runOnce := func() []byte {
-		cmd := exec.Command(pythonBin, scriptPath, "--server", serverPath, "--stdout")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("manifest generator failed: %v\n%s", err, string(out))
-		}
-		return bytes.ReplaceAll(out, []byte("\r\n"), []byte("\n"))
-	}
-
-	first := runOnce()
-	second := runOnce()
-	if !bytes.Equal(first, second) {
-		t.Fatal("manifest generator output is not deterministic across two consecutive runs")
-	}
-	if !bytes.Equal(first, raw) {
-		t.Fatal("embedded internal/registry/manifest.json does not match regenerated output from server.py")
-	}
-}
-
-func findPython() string {
-	for _, name := range []string{"python3", "python"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path
-		}
-	}
-	return ""
 }
