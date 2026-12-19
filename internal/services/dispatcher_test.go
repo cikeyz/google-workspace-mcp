@@ -62,7 +62,7 @@ func TestHostedReadIsPrimary(t *testing.T) {
 			t.Fatalf("hosted tool = %#v", params["name"])
 		}
 		arguments := params["arguments"].(map[string]any)
-		if arguments["pageSize"] != float64(7) || arguments["pageToken"] != "next" {
+		if arguments["pageSize"] != float64(7) || arguments["pageToken"] != "next" || arguments["maxResults"] != nil {
 			t.Fatalf("hosted arguments = %#v", arguments)
 		}
 		w.Header().Set("Content-Type", "application/json")

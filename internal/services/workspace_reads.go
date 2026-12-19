@@ -144,6 +144,9 @@ func (d *Dispatcher) gmailSearch(ctx context.Context, args map[string]any) (any,
 		}(index, id)
 	}
 	wait.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	filtered := make([]any, 0, len(items))
 	failed := make([]any, 0)
 	for _, item := range items {

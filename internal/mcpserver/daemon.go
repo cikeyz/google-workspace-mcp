@@ -246,6 +246,12 @@ func shimErrorResponse(request []byte, message string) []byte {
 }
 
 func writeShimError(output io.Writer, request []byte, message string) error {
+	var input map[string]any
+	if err := json.Unmarshal(request, &input); err == nil {
+		if _, ok := input["id"]; !ok {
+			return nil
+		}
+	}
 	_, err := output.Write(append(shimErrorResponse(request, message), '\n'))
 	return err
 }

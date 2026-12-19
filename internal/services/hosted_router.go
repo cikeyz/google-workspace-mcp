@@ -266,6 +266,7 @@ func hostedReadArgs(legacyName, hostedName string, args map[string]any) (map[str
 			result["maxResults"] = value
 		} else {
 			result["pageSize"] = value
+			delete(result, "maxResults")
 		}
 		delete(result, "max_results")
 	}

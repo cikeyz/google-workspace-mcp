@@ -1,6 +1,7 @@
 package hosted
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -222,7 +223,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return Response{}, &HTTPError{StatusCode: response.StatusCode, Status: response.Status, Body: strings.TrimSpace(string(body)), RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
 	}
-	body, err = decodeSSE(body, id)
+	body, err = decodeSSE(body, id, response.Header.Get("Content-Type"))
 	if err != nil {
 		return Response{}, &TransportError{Err: err}
 	}
@@ -343,11 +344,11 @@ func capRetryAfter(delay time.Duration) time.Duration {
 	return delay
 }
 
-func decodeSSE(body []byte, requestID any) ([]byte, error) {
-	text := string(body)
-	if !strings.Contains(text, "data:") {
+func decodeSSE(body []byte, requestID any, contentType string) ([]byte, error) {
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0])), "text/event-stream") {
 		return body, nil
 	}
+	text := string(body)
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	for _, event := range strings.Split(text, "\n\n") {
@@ -365,7 +366,9 @@ func decodeSSE(body []byte, requestID any) ([]byte, error) {
 		var envelope struct {
 			ID any `json:"id"`
 		}
-		if json.Unmarshal(candidate, &envelope) == nil && envelope.ID != nil && fmt.Sprint(envelope.ID) == fmt.Sprint(requestID) {
+		decoder := json.NewDecoder(bytes.NewReader(candidate))
+		decoder.UseNumber()
+		if decoder.Decode(&envelope) == nil && envelope.ID != nil && fmt.Sprint(envelope.ID) == fmt.Sprint(requestID) {
 			return candidate, nil
 		}
 	}
