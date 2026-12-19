@@ -665,6 +665,35 @@ func TestDriveChangesNormalizationPreservesRestartCursor(t *testing.T) {
 	}
 }
 
+func TestDriveHostedResultAddsCanonicalItemAliases(t *testing.T) {
+	result := normalizeLegacyResult("google_drive_search", nil, map[string]any{
+		"files": []any{map[string]any{
+			"id":       "file-1",
+			"title":    "Report",
+			"fileSize": "42",
+			"viewUrl":  "https://drive.google.com/file/d/file-1/view",
+			"parentId": "folder-1",
+		}},
+	})
+	item := result.(map[string]any)["items"].([]any)[0].(map[string]any)
+	for key, want := range map[string]any{
+		"name":        "Report",
+		"size":        "42",
+		"webViewLink": "https://drive.google.com/file/d/file-1/view",
+	} {
+		if got := item[key]; got != want {
+			t.Fatalf("%s = %#v, want %#v", key, got, want)
+		}
+	}
+	parents := item["parents"].([]any)
+	if len(parents) != 1 || parents[0] != "folder-1" {
+		t.Fatalf("parents = %#v", parents)
+	}
+	if item["title"] != "Report" || item["fileSize"] != "42" || item["viewUrl"] == nil {
+		t.Fatalf("hosted fields were not preserved: %#v", item)
+	}
+}
+
 func TestDocumentAndSlideAcknowledgementsMatchPythonSemantics(t *testing.T) {
 	d := New(nil)
 	if err := d.ValidateMutationArguments("google_docs_update", map[string]any{"requests": []any{map[string]any{"insertText": map[string]any{}}}}); err != nil {
