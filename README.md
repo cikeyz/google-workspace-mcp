@@ -6,7 +6,7 @@
 
 <p align="center">
   <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-00ADD8.svg?logo=go&logoColor=white">
-  <img alt="Version" src="https://img.shields.io/badge/version-v2.6.0-blue.svg?logo=git&logoColor=white">
+  <img alt="Version" src="https://img.shields.io/badge/version-v3.0.0-blue.svg?logo=git&logoColor=white">
   <a href="https://deepwiki.com/cikeyz/google-workspace-mcp"><img alt="Ask DeepWiki" src="https://deepwiki.com/badge.svg"></a>
 </p>
 
@@ -27,13 +27,17 @@
 <a href="#why-this-server">Why this server</a> | <a href="#quick-start">Quick start</a> |
 <a href="#tools">Tools</a> | <a href="#configuration">Configuration</a> |
 <a href="#transport-and-security">Security</a> | <a href="#development">Development</a> |
-<a href="#contributing">Contributing</a>
+<a href="#releases">Releases</a> | <a href="#contributing">Contributing</a>
 </p>
 
 > [!NOTE]
-> v2.6 changes the existing `google_drive_share` call: public link sharing now
-> requires `anyone_with_link_acknowledged=True`. Local download filenames are
-> ID-prefixed for collision safety. See [v2.6 migration notes](docs/DRIVE-HARDENING.md).
+> v3.0.0 is the native Go release. It removes the retired Python deployment,
+> keeps the existing Workspace tool names, and adds Streamable HTTP daemon and
+> stdio shim transports for local and VPS use.
+>
+> The Drive safety contract from v2.6 remains active. Public link sharing
+> requires `anyone_with_link_acknowledged=True`, and local download filenames
+> are ID-prefixed for collision safety. See [Drive hardening](docs/DRIVE-HARDENING.md).
 >
 > v2.1 changed all list tools from bare arrays to cursor envelopes
 > (`items`, `next_page_token`, `has_more`). The Go runtime preserves those
@@ -53,8 +57,8 @@ server goes the other way:
 - One env var (`GOOGLE_WORKSPACE_HOME`) points at all state, so any stdio
   MCP host can run it
 
-No tools were removed in v2.1. Ten list shapes changed; see the migration
-guide.
+No tools were removed in v2.1. Ten list shapes changed, and the cursor envelope
+remains part of the v3 compatibility contract.
 
 ## What it does
 
@@ -269,6 +273,7 @@ Empty results are `{"items": [], "has_more": false}`, never an error.
 | `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` | Empty | Bearer token for daemon requests. Required by default for all binds |
 | `GOOGLE_WORKSPACE_MCP_ALLOW_INSECURE_LOOPBACK` | `false` | Explicitly allow an unauthenticated loopback daemon |
 | `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY` | `false` | Refresh hosted `tools/list` schemas before registration |
+| `GOOGLE_WORKSPACE_MCP_QUOTA_REST_FALLBACK` | `false` | Explicitly allow read-only local REST fallback after hosted quota responses |
 | `GOOGLE_REDIRECT_URI` | `http://localhost:1` | OAuth redirect override |
 | `GW_FIXTURE_DOC_ID` | Empty | Test fixture: readable Doc |
 | `GW_FIXTURE_FORM_ID` | Empty | Test fixture: readable Form |
@@ -299,6 +304,19 @@ go build -o bin/google-workspace.exe ./cmd/google-workspace
 
 The Go tests are offline and do not mutate Google Workspace. Live calls require
 an authenticated state home and should be run against an isolated fixture.
+
+## Releases
+
+The current release is [v3.0.0](https://github.com/cikeyz/google-workspace-mcp/releases/tag/v3.0.0).
+It is a breaking runtime release because the supported implementation is now
+the Go binary. The public tool names, OAuth state layout, and staged-write
+contract remain compatible. Stdio remains available, and Streamable HTTP is
+added for shared local and VPS deployments.
+
+Release assets are platform-specific binaries with SHA-256 checksums. Download
+the archive for the target platform, place `google-workspace` on `PATH`, and
+set `GOOGLE_WORKSPACE_HOME` to a private state directory before authenticating.
+The release process is documented in [docs/releases.md](docs/releases.md).
 
 ## Upstream and license
 

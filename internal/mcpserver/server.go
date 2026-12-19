@@ -15,10 +15,11 @@ import (
 	"github.com/cikeyz/google-workspace-mcp/internal/services"
 	"github.com/cikeyz/google-workspace-mcp/internal/staging"
 	"github.com/cikeyz/google-workspace-mcp/internal/state"
+	"github.com/cikeyz/google-workspace-mcp/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const Version = "0.1.0"
+var Version = version.Value
 
 type Server struct {
 	MCP        *mcp.Server

@@ -28,6 +28,7 @@ type Manifest struct {
 // SourceMeta identifies the runtime inventory used to build the manifest.
 type SourceMeta struct {
 	ServerName     string `json:"server_name"`
+	ReleaseVersion string `json:"release_version"`
 	RuntimeVersion string `json:"runtime_version"`
 	SourceFile     string `json:"source_file"`
 	Generator      string `json:"generator"`

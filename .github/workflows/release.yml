@@ -1,0 +1,122 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test
+        run: go test -count=1 ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Build smoke test
+        run: go build ./cmd/google-workspace
+      - name: Verify tag matches source version
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          expected="${GITHUB_REF_NAME#v}"
+          actual="$(go run ./cmd/google-workspace version)"
+          test "$actual" = "$expected"
+      - name: Check formatting
+        shell: bash
+        run: test -z "$(gofmt -l .)"
+      - name: Check whitespace
+        run: git diff --check
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: windows
+            goarch: amd64
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build release archive
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          target="google-workspace-${GITHUB_REF_NAME}-${GOOS}-${GOARCH}"
+          binary="google-workspace"
+          if [[ "$GOOS" == "windows" ]]; then
+            binary="${binary}.exe"
+          fi
+          mkdir -p dist/package
+          CGO_ENABLED=0 go build -trimpath \
+            -ldflags "-s -w -X github.com/cikeyz/google-workspace-mcp/internal/version.Value=${version}" \
+            -o "dist/package/${binary}" ./cmd/google-workspace
+          cp LICENSE README.md dist/package/
+          if [[ "$GOOS" == "windows" ]]; then
+            (cd dist/package && zip -q "../${target}.zip" "${binary}" LICENSE README.md)
+            archive="${target}.zip"
+          else
+            tar -C dist/package -czf "dist/${target}.tar.gz" "${binary}" LICENSE README.md
+            archive="${target}.tar.gz"
+          fi
+          (cd dist && sha256sum "$archive" > "${target}.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --verify-tag \
+            --title "Google Workspace MCP ${GITHUB_REF_NAME}" \
+            --generate-notes
