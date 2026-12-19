@@ -164,29 +164,44 @@ func (d *Dispatcher) universalSearch(ctx context.Context, args map[string]any) (
 	}
 	results := map[string]any{}
 	errorsBySource := map[string]any{}
-	total := 0
+	type outcome struct {
+		source string
+		result any
+		err    error
+	}
+	outcomes := make(chan outcome, len(sources))
 	for _, source := range sources {
-		var result any
-		var err error
-		switch source {
-		case "drive":
-			result, err = d.callLocal(ctx, "google_drive_search", map[string]any{"query": query, "max_results": cap})
-		case "gmail":
-			result, err = d.callLocal(ctx, "google_gmail_search", map[string]any{"query": query, "max_results": cap})
-		case "calendar":
-			result, err = d.callLocal(ctx, "google_calendar_search_events", map[string]any{"q": query, "max_results": cap})
-		case "people":
-			result, err = d.callLocal(ctx, "google_people_search_contacts", map[string]any{"query": query, "max_results": cap})
-		case "chat":
-			result, err = d.callLocal(ctx, "google_chat_search_conversations", map[string]any{"query": query, "max_results": cap})
-		}
-		if err != nil {
-			results[source] = map[string]any{"items": []any{}, "result_count": 0}
-			errorsBySource[source] = err.Error()
+		go func(source string) {
+			var result any
+			var err error
+			switch source {
+			case "drive":
+				result, err = d.callLocal(ctx, "google_drive_search", map[string]any{"query": query, "max_results": cap})
+				result = normalizeLegacyResult("google_drive_search", nil, result)
+			case "gmail":
+				result, err = d.callLocal(ctx, "google_gmail_search", map[string]any{"query": query, "max_results": cap})
+			case "calendar":
+				result, err = d.callLocal(ctx, "google_calendar_search_events", map[string]any{"q": query, "max_results": cap})
+				result = normalizeLegacyResult("google_calendar_search_events", nil, result)
+			case "people":
+				result, err = d.callLocal(ctx, "google_people_search_contacts", map[string]any{"query": query, "max_results": cap})
+				result = normalizeLegacyResult("google_people_search_contacts", nil, result)
+			case "chat":
+				result, err = d.callLocal(ctx, "google_chat_search_conversations", map[string]any{"query": query, "max_results": cap})
+			}
+			outcomes <- outcome{source: source, result: result, err: err}
+		}(source)
+	}
+	total := 0
+	for range sources {
+		outcome := <-outcomes
+		if outcome.err != nil {
+			results[outcome.source] = map[string]any{"items": []any{}, "result_count": 0}
+			errorsBySource[outcome.source] = outcome.err.Error()
 			continue
 		}
-		results[source] = result
-		if envelope, ok := result.(map[string]any); ok {
+		results[outcome.source] = outcome.result
+		if envelope, ok := outcome.result.(map[string]any); ok {
 			total += intArg(envelope, "result_count", 0)
 		}
 	}

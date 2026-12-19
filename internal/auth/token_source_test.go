@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/state"
+	"golang.org/x/oauth2"
 )
 
 func TestLoadTokenSourceReadsCompatibleCredentialFiles(t *testing.T) {
@@ -48,6 +49,54 @@ func TestTokenEnvelopeAcceptsAccessTokenAlias(t *testing.T) {
 	parsed, err := readTokenFromBytes(raw)
 	if err != nil || parsed.AccessToken != "access" {
 		t.Fatalf("parsed = %#v err = %v", parsed, err)
+	}
+}
+
+type staticTokenSource struct {
+	token *oauth2.Token
+}
+
+func (s staticTokenSource) Token() (*oauth2.Token, error) {
+	return s.token, nil
+}
+
+func TestPersistingTokenSourceKeepsAccessTokenWhenPersistenceFails(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := &persistingTokenSource{
+		source: staticTokenSource{token: &oauth2.Token{AccessToken: "new-access", RefreshToken: "old-refresh"}},
+		path:   filepath.Join(blocker, "token.json"),
+		template: tokenEnvelope{
+			RefreshToken: "old-refresh",
+		},
+	}
+	token, err := source.Token()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token.AccessToken != "new-access" {
+		t.Fatalf("token = %#v", token)
+	}
+}
+
+func TestPersistingTokenSourceFailsWhenNewRefreshTokenCannotPersist(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := &persistingTokenSource{
+		source: staticTokenSource{token: &oauth2.Token{AccessToken: "new-access", RefreshToken: "new-refresh"}},
+		path:   filepath.Join(blocker, "token.json"),
+		template: tokenEnvelope{
+			RefreshToken: "old-refresh",
+		},
+	}
+	if _, err := source.Token(); err == nil {
+		t.Fatal("new refresh token persistence failure unexpectedly succeeded")
 	}
 }
 

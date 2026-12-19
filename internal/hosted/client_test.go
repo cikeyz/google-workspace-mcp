@@ -115,3 +115,66 @@ func TestCallNegotiatesWithGoSDKStreamableHandler(t *testing.T) {
 		t.Fatalf("result error = %#v", result.Error)
 	}
 }
+
+func TestCallDecodesCRLFSSEByRequestID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\r\n\r\n"))
+	}))
+	defer server.Close()
+	result, err := NewClient(server.URL).Call(context.Background(), "tools/list", nil, RequestMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result.Result) != `{"ok":true}` {
+		t.Fatalf("result = %s", result.Result)
+	}
+}
+
+func TestCallRejectsSSEWithoutMatchingRequestID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}\n\n"))
+	}))
+	defer server.Close()
+	if _, err := NewClient(server.URL).Call(context.Background(), "tools/list", nil, RequestMetadata{}); err == nil {
+		t.Fatal("expected mismatched SSE ID error")
+	}
+}
+
+func TestCallKeepsPlainJSONContainingDataText(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"text":"data:image/png;base64,AAAA"}}`))
+	}))
+	defer server.Close()
+	result, err := NewClient(server.URL).Call(context.Background(), "tools/list", nil, RequestMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result.Result) != `{"text":"data:image/png;base64,AAAA"}` {
+		t.Fatalf("result = %s", result.Result)
+	}
+}
+
+func TestCallMatchesLargeNumericSSEID(t *testing.T) {
+	client := NewClient("")
+	client.nextID = 1_000_000
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request Request
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"jsonrpc\":\"2.0\",\"id\":1000001,\"result\":{\"ok\":true}}\n\n"))
+	}))
+	defer server.Close()
+	client.Endpoint = server.URL
+	result, err := client.Call(context.Background(), "tools/list", nil, RequestMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result.Result) != `{"ok":true}` {
+		t.Fatalf("result = %s", result.Result)
+	}
+}

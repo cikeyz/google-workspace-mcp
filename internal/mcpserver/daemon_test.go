@@ -124,6 +124,16 @@ func TestShimProtocolVersionDoesNotInventOne(t *testing.T) {
 	}
 }
 
+func TestShimErrorSkipsNotifications(t *testing.T) {
+	var output bytes.Buffer
+	if err := writeShimError(&output, []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`), "transport failed"); err != nil {
+		t.Fatal(err)
+	}
+	if output.Len() != 0 {
+		t.Fatalf("notification error response = %q", output.String())
+	}
+}
+
 func TestShimMirrorsLatestStandardHeaders(t *testing.T) {
 	var method, name string
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

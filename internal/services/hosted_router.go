@@ -167,10 +167,14 @@ func (r *HostedRouter) Call(ctx context.Context, descriptor registry.LegacyTool,
 // commit. It deliberately performs no retry or local fallback. The staging
 // manager keeps the operation available when the response is ambiguous.
 func (r *HostedRouter) CallWrite(ctx context.Context, descriptor registry.LegacyTool, args map[string]any) (any, bool, error) {
-	return r.call(ctx, descriptor, args, true)
+	return r.callWithTranslation(ctx, descriptor, args, true, true)
 }
 
 func (r *HostedRouter) call(ctx context.Context, descriptor registry.LegacyTool, args map[string]any, allowWrite bool) (any, bool, error) {
+	return r.callWithTranslation(ctx, descriptor, args, allowWrite, false)
+}
+
+func (r *HostedRouter) callWithTranslation(ctx context.Context, descriptor registry.LegacyTool, args map[string]any, allowWrite, alreadyTranslated bool) (any, bool, error) {
 	if r == nil || len(descriptor.Routing.HostedEquivalents) == 0 {
 		return nil, false, nil
 	}
@@ -182,9 +186,17 @@ func (r *HostedRouter) call(ctx context.Context, descriptor registry.LegacyTool,
 		if !ok || client == nil {
 			continue
 		}
+		hostedArgs := args
+		if !alreadyTranslated {
+			var supported bool
+			hostedArgs, supported = hostedReadArgs(descriptor.Name, equivalent.Tool, args)
+			if !supported {
+				continue
+			}
+		}
 		response, err := client.Call(ctx, "tools/call", map[string]any{
 			"name":      equivalent.Tool,
-			"arguments": args,
+			"arguments": hostedArgs,
 		}, hosted.RequestMetadata{})
 		if err != nil {
 			return nil, true, err
@@ -202,6 +214,133 @@ func (r *HostedRouter) call(ctx context.Context, descriptor registry.LegacyTool,
 		return attachHostedProvenance(result, response.Provenance), true, nil
 	}
 	return nil, false, nil
+}
+
+// hostedReadArgs translates the legacy snake_case contract into the hosted
+// Google Workspace MCP contract. Keep this explicit at the boundary so local
+// callers retain their stable v2 names while hosted schemas receive camelCase
+// names and product-specific pagination fields.
+func hostedReadArgs(legacyName, hostedName string, args map[string]any) (map[string]any, bool) {
+	allowed, ok := hostedReadArgumentAllowlist[legacyName]
+	if !ok {
+		return nil, false
+	}
+	result := make(map[string]any, len(args))
+	for key, value := range args {
+		if value == nil {
+			continue
+		}
+		if !allowed[key] {
+			return nil, false
+		}
+		name := strings.TrimSuffix(camelCase(key), "_")
+		result[name] = value
+	}
+	if value, ok := args["range_"]; ok {
+		result["range"] = value
+	}
+	if value, ok := args["spreadsheet_id"]; ok {
+		result["spreadsheetId"] = value
+		delete(result, "spreadsheet_id")
+	}
+	if value, ok := args["file_id"]; ok {
+		result["fileId"] = value
+		delete(result, "file_id")
+	}
+	if value, ok := args["calendar_id"]; ok {
+		result["calendarId"] = value
+		delete(result, "calendar_id")
+	}
+	if value, ok := args["event_id"]; ok {
+		result["eventId"] = value
+		delete(result, "event_id")
+	}
+	if value, ok := args["page_token"]; ok {
+		result["pageToken"] = value
+		delete(result, "page_token")
+	}
+	if value, ok := args["max_results"]; ok {
+		// Google hosted connectors use pageSize for list/search tools. Gmail's
+		// search tools retain maxResults in their published contract.
+		if strings.HasPrefix(hostedName, "search_") && strings.Contains(legacyName, "gmail") {
+			result["maxResults"] = value
+		} else {
+			result["pageSize"] = value
+			delete(result, "maxResults")
+		}
+		delete(result, "max_results")
+	}
+	switch legacyName {
+	case "google_drive_recent":
+		if value, ok := args["order"]; ok {
+			result["orderBy"] = value
+			delete(result, "order")
+		}
+	case "google_sheets_metadata":
+		if value, ok := args["include_grid_data"]; ok {
+			result["includeGridData"] = value
+			delete(result, "include_grid_data")
+		}
+	case "google_calendar_list", "google_calendar_search_events":
+		if value, ok := args["start"]; ok {
+			result["timeMin"] = value
+			delete(result, "start")
+		}
+		if value, ok := args["end"]; ok {
+			result["timeMax"] = value
+			delete(result, "end")
+		}
+	case "google_calendar_suggest_time":
+		for legacy, hosted := range map[string]string{"time_min": "timeMin", "time_max": "timeMax", "duration_minutes": "durationMinutes", "calendar_ids": "calendarIds"} {
+			if value, ok := args[legacy]; ok {
+				result[hosted] = value
+				delete(result, legacy)
+			}
+		}
+	}
+	return result, true
+}
+
+// hostedReadArgumentAllowlist names the legacy arguments whose semantics are
+// representable by the corresponding hosted tool. Local-only presentation,
+// slicing, and safety flags deliberately keep the request on the REST path.
+var hostedReadArgumentAllowlist = map[string]map[string]bool{
+	"google_sheets_metadata":           allowArgs("spreadsheet_id", "ranges", "include_grid_data", "fields"),
+	"google_sheets_read":               allowArgs("spreadsheet_id", "range_", "major_dimension", "value_render_option", "date_time_render_option"),
+	"google_drive_get":                 allowArgs("file_id"),
+	"google_drive_permissions":         allowArgs("file_id"),
+	"google_drive_read_content":        allowArgs("file_id"),
+	"google_drive_recent":              allowArgs("max_results", "order", "page_token", "drive_id"),
+	"google_drive_revisions":           allowArgs("file_id", "max_results", "page_token"),
+	"google_drive_search":              allowArgs("query", "max_results", "page_token", "drive_id"),
+	"google_drive_shared_drives":       allowArgs("max_results", "page_token"),
+	"google_docs_read":                 allowArgs("document_id"),
+	"google_gmail_get":                 allowArgs("message_id"),
+	"google_gmail_labels_list":         allowArgs(),
+	"google_gmail_search_threads":      allowArgs("query", "label_ids", "max_results", "page_token"),
+	"google_gmail_thread_get":          allowArgs("thread_id"),
+	"google_calendar_get":              allowArgs("event_id", "calendar_id"),
+	"google_calendar_list":             allowArgs("start", "end", "max_results", "page_token", "q", "time_zone", "calendar_id"),
+	"google_calendar_list_calendars":   allowArgs("max_results", "page_token"),
+	"google_calendar_search_events":    allowArgs("q", "start", "end", "calendar_id", "max_results", "page_token"),
+	"google_calendar_suggest_time":     allowArgs("time_min", "time_max", "duration_minutes", "calendar_ids"),
+	"google_people_profile":            allowArgs(),
+	"google_people_search_contacts":    allowArgs("query", "max_results"),
+	"google_slides_get":                allowArgs("presentation_id"),
+	"google_tasks_get":                 allowArgs("tasklist_id", "task_id"),
+	"google_tasks_list":                allowArgs("tasklist_id", "max_results", "page_token", "show_completed", "show_deleted", "show_hidden", "due_min", "due_max"),
+	"google_tasks_lists":               allowArgs("page_token"),
+	"google_chat_members":              allowArgs("space_name", "max_results", "page_token"),
+	"google_chat_messages":             allowArgs("space_name", "max_results", "page_token", "filter_", "order_by"),
+	"google_chat_search_conversations": allowArgs("query", "max_results"),
+}
+
+func allowArgs(names ...string) map[string]bool {
+	allowed := make(map[string]bool, len(names))
+	for _, name := range names {
+		allowed[name] = true
+	}
+	return allowed
 }
 
 func (r *HostedRouter) CallCapability(ctx context.Context, capability registry.UniqueHostedCapability, args map[string]any) (any, bool, error) {

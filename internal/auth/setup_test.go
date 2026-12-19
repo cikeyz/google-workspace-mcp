@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,20 @@ import (
 
 	"github.com/cikeyz/google-workspace-mcp/internal/state"
 )
+
+func TestWritePrivateFileCleansTemporaryAfterSuccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token.json")
+	if err := writePrivateFile(path, []byte("token")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "token" {
+		t.Fatalf("published file = %q, err = %v", got, err)
+	}
+	temporary := fmt.Sprintf("%s.tmp-%d", path, os.Getpid())
+	if _, err := os.Stat(temporary); !os.IsNotExist(err) {
+		t.Fatalf("temporary file still exists, err = %v", err)
+	}
+}
 
 func TestAuthorizationURLPersistsPKCESession(t *testing.T) {
 	dir := t.TempDir()

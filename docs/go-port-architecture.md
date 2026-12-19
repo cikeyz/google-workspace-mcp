@@ -11,8 +11,9 @@ The Go implementation supports one shared per-user daemon. Run `google-workspace
 For a VPS deployment, bind the daemon to the required interface and set
 `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`. Daemon mode requires this Bearer token by
 default. An unauthenticated loopback daemon requires the explicit
-`GOOGLE_WORKSPACE_MCP_ALLOW_INSECURE_LOOPBACK=true` opt-out. The shim sends the
-2026-07-28 protocol and standard MCP request headers and preserves the session
+`GOOGLE_WORKSPACE_MCP_ALLOW_INSECURE_LOOPBACK=true` opt-out. The hosted adapter
+uses the 2026-07-28 protocol and standard MCP request headers. The local Go SDK
+currently negotiates its supported 2025-11-25 protocol and preserves the session
 header when the server uses a stateful transport.
 
 The public surface preserves all existing `google_*` tool names and four prompts. Overlapping hosted capabilities route through one canonical tool. Hosted-only capabilities use stable `google_<product>_<action>` names. Backend selection and fallback reasons are returned as provenance metadata.
@@ -26,6 +27,8 @@ The account boundary is user-level Workspace access. Admin, Vault, organization 
 ## Safety contract
 
 Mutating operations retain the existing stage, review, commit, and cancel flow. Stage performs no remote mutation. Commit revalidates current state before sending a request. Drive uploads use resumable sessions, bounded retries, pre-generated IDs where applicable, checksum verification, timestamp checks, and preserved failed operations for inspection or cancellation.
+
+Commit refuses to start a mutating operation when its commit-start audit record cannot be persisted.
 
 ## Verification gates
 

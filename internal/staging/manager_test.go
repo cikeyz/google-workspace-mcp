@@ -3,6 +3,8 @@ package staging
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -31,6 +33,38 @@ func TestStageDoesNotApplyAndCommitIsExplicit(t *testing.T) {
 	}
 	if _, err := m.Commit(context.Background(), "one"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second commit error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestCommitStopsWhenStartAuditCannotBeWritten(t *testing.T) {
+	tempDir := t.TempDir()
+	blocker := filepath.Join(tempDir, "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	auditPath := filepath.Join(blocker, "audit.jsonl")
+	m := NewWithAudit(time.Hour, 1, auditPath)
+	applied := false
+	stage, err := m.Stage(Operation{
+		ID:   "audit-failure",
+		Tool: "write",
+		Apply: func(context.Context) (any, error) {
+			applied = true
+			return "ok", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := m.Commit(context.Background(), stage.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Applied || applied || result.Error == "" {
+		t.Fatalf("result = %#v, applied = %v", result, applied)
+	}
+	if got := len(m.List().Operations); got != 1 {
+		t.Fatalf("operations = %d, want 1", got)
 	}
 }
 

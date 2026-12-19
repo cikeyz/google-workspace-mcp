@@ -84,7 +84,7 @@ func TestRoutingPolicy(t *testing.T) {
 		t.Fatal("unsupported write fallback was allowed")
 	}
 	protocol := &HTTPStatusError{StatusCode: 400, Body: "missing or invalid _meta field io.modelcontextprotocol/protocolVersion"}
-	if !ShouldFallback(protocol, true, 1, 2, false) {
-		t.Fatal("protocol mismatch did not fall back for a read")
+	if ShouldFallback(protocol, true, 1, 2, false) {
+		t.Fatal("protocol mismatch must fail closed")
 	}
 }

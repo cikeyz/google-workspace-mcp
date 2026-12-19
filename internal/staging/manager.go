@@ -3,12 +3,14 @@ package staging
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -239,9 +241,17 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 		m.mu.Unlock()
 		return result, nil
 	}
+	auditStarted := false
 	if op.Revalidate != nil {
 		m.committing[id] = true
 		m.mu.Unlock()
+		if err := m.auditStart(op); err != nil {
+			m.mu.Lock()
+			delete(m.committing, id)
+			m.mu.Unlock()
+			return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "commit audit unavailable: " + err.Error()}, nil
+		}
+		auditStarted = true
 		err := op.Revalidate(ctx)
 		m.mu.Lock()
 		delete(m.committing, id)
@@ -274,6 +284,14 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 	// concurrent applies.
 	m.committing[id] = true
 	m.mu.Unlock()
+	if !auditStarted {
+		if err := m.auditStart(op); err != nil {
+			m.mu.Lock()
+			delete(m.committing, id)
+			m.mu.Unlock()
+			return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "commit audit unavailable: " + err.Error()}, nil
+		}
+	}
 
 	result, err := op.Apply(ctx)
 	m.mu.Lock()
@@ -305,27 +323,66 @@ func cronWritesBlocked() bool {
 }
 
 func (m *Manager) audit(result CommitEnvelope) {
+	_ = m.auditEvent("commit_finished", map[string]any{"operation": result})
+}
+
+func (m *Manager) auditStart(op Operation) error {
+	digest := ""
+	if data, err := json.Marshal(op.Args); err == nil {
+		digestBytes := sha256.Sum256(data)
+		digest = hex.EncodeToString(digestBytes[:])
+	}
+	return m.auditEvent("commit_started", map[string]any{
+		"operation_id": op.ID,
+		"tool":         op.Tool,
+		"staged_at":    op.StagedAt.UTC().Format(time.RFC3339Nano),
+		"args_sha256":  digest,
+		"targets":      auditTargets(op.Args),
+	})
+}
+
+func auditTargets(args map[string]any) map[string]string {
+	targets := make(map[string]string)
+	for key, value := range args {
+		if !strings.HasSuffix(key, "_id") && key != "resource_name" {
+			continue
+		}
+		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+			targets[key] = text
+		}
+	}
+	return targets
+}
+
+func (m *Manager) auditEvent(event string, payload map[string]any) error {
 	if m == nil || m.auditPath == "" {
-		return
+		return nil
 	}
 	m.auditMu.Lock()
 	defer m.auditMu.Unlock()
-	data, err := json.Marshal(map[string]any{
+	record := map[string]any{
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
-		"operation": result,
-	})
+		"event":     event,
+	}
+	for key, value := range payload {
+		record[key] = value
+	}
+	data, err := json.Marshal(record)
 	if err != nil {
-		return
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(m.auditPath), 0o700); err != nil {
-		return
+		return err
 	}
 	file, err := os.OpenFile(m.auditPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return
+		return err
 	}
 	defer file.Close()
-	_, _ = file.Write(append(data, '\n'))
+	if _, err := file.Write(append(data, '\n')); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) nowTime() time.Time {

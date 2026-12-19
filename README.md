@@ -89,7 +89,7 @@ Drive v3 security and timestamp uploads: [Drive hardening and Cloud Console chec
 ```mermaid
 flowchart LR
   Client[MCP client] --> Stdio[MCP stdio]
-  Remote[MCP client or VPS caller] --> HTTP[Streamable HTTP 2026-07-28]
+  Remote[MCP client or VPS caller] --> HTTP[Streamable HTTP local SDK 2025-11-25, hosted adapter 2026-07-28]
   Stdio --> Tools[90 legacy + 45 hosted Workspace tools + 4 prompts]
   HTTP --> Tools
   Tools --> Stage[Staged-write gate]
@@ -165,7 +165,10 @@ to the daemon's `/mcp` endpoint.
 For a VPS, set `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` to the intended bind address
 and set `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`. Non-loopback binds are rejected
 without the token. Put TLS and any additional network policy in the VPS
-reverse proxy.
+reverse proxy. Preserve the loopback `Host` header when proxying to the daemon
+or explicitly configure the upstream host expected by the SDK. A proxy that
+rewrites `Host` to the public domain can receive a 403 from localhost
+protection.
 
 Testing-mode OAuth clients need weekly re-consent unless the app is verified.
 

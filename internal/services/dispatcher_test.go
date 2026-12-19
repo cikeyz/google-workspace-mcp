@@ -61,8 +61,12 @@ func TestHostedReadIsPrimary(t *testing.T) {
 		if params["name"] != "search_files" {
 			t.Fatalf("hosted tool = %#v", params["name"])
 		}
+		arguments := params["arguments"].(map[string]any)
+		if arguments["pageSize"] != float64(7) || arguments["pageToken"] != "next" || arguments["maxResults"] != nil {
+			t.Fatalf("hosted arguments = %#v", arguments)
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"backend":"hosted"}}}`))
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"files":[{"id":"hosted-file"}],"nextPageToken":"next-2"}}}`))
 	}))
 	defer server.Close()
 	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
@@ -73,11 +77,11 @@ func TestHostedReadIsPrimary(t *testing.T) {
 	router := NewHostedRouter(client, manifest)
 	api := googleapi.New(client)
 	api.BaseURL = server.URL
-	result, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_search", map[string]any{"query": "name contains 'report'"})
+	result, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_search", map[string]any{"query": "name contains 'report'", "max_results": 7, "page_token": "next"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.(map[string]any)["structuredContent"].(map[string]any)["backend"] != "hosted" {
+	if result.(map[string]any)["items"].([]any)[0].(map[string]any)["id"] != "hosted-file" {
 		t.Fatalf("result = %#v", result)
 	}
 	if _, ok := result.(map[string]any)["provenance"]; !ok {
@@ -215,7 +219,7 @@ func TestHostedTransportFailureFallsBackToREST(t *testing.T) {
 	}
 }
 
-func TestHostedProtocolMismatchFallsBackToREST(t *testing.T) {
+func TestHostedProtocolMismatchFailsClosed(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/mcp/") {
 			w.WriteHeader(http.StatusBadRequest)
@@ -236,13 +240,8 @@ func TestHostedProtocolMismatchFallsBackToREST(t *testing.T) {
 	router := NewHostedRouter(client, manifest)
 	api := googleapi.New(client)
 	api.BaseURL = server.URL
-	result, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_search", map[string]any{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := result.(map[string]any)["items"].([]any)
-	if files[0].(map[string]any)["id"] != "protocol-fallback" {
-		t.Fatalf("result = %#v", result)
+	if _, err := NewWithHosted(api, router).Call(context.Background(), "google_drive_search", map[string]any{}); err == nil {
+		t.Fatal("expected protocol mismatch to fail closed")
 	}
 }
 
@@ -263,6 +262,25 @@ func TestHostedQuotaDoesNotFallbackByDefault(t *testing.T) {
 	_, err = NewWithHosted(api, router).Call(context.Background(), "google_drive_search", map[string]any{})
 	if err == nil {
 		t.Fatal("expected quota error")
+	}
+}
+
+func TestHostedReadArgsRejectsLegacyOnlyArguments(t *testing.T) {
+	if _, supported := hostedReadArgs("google_drive_get", "get_file_metadata", map[string]any{"file_id": "file-1", "full": true}); supported {
+		t.Fatal("legacy-only full argument was sent to hosted Drive metadata")
+	}
+	if args, supported := hostedReadArgs("google_drive_get", "get_file_metadata", map[string]any{"file_id": "file-1"}); !supported || args["fileId"] != "file-1" {
+		t.Fatalf("safe hosted arguments = %#v, supported = %v", args, supported)
+	}
+}
+
+func TestHostedReadArgsMapsCalendarWindows(t *testing.T) {
+	args, supported := hostedReadArgs("google_calendar_list", "list_events", map[string]any{"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"})
+	if !supported || args["timeMin"] == nil || args["timeMax"] == nil {
+		t.Fatalf("calendar arguments = %#v, supported = %v", args, supported)
+	}
+	if _, ok := args["start"]; ok {
+		t.Fatalf("legacy start argument leaked: %#v", args)
 	}
 }
 

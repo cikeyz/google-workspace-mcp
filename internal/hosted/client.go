@@ -1,6 +1,7 @@
 package hosted
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 const (
 	JSONRPCVersion         = "2.0"
 	DefaultProtocolVersion = "2026-07-28"
+	maxHostedResponseBytes = 32 << 20
 	ProtocolVersionHeader  = "MCP-Protocol-Version"
 	SessionIDHeader        = "MCP-Session-Id"
 )
@@ -157,7 +159,7 @@ func WithHTTPClient(hc *http.Client) Option {
 }
 
 func NewClient(endpoint string, options ...Option) *Client {
-	c := &Client{Endpoint: endpoint, HTTPClient: http.DefaultClient, ProtocolVersion: DefaultProtocolVersion, ClientInfo: ClientInfo{Name: "google-workspace-mcp", Version: version.Value}}
+	c := &Client{Endpoint: endpoint, HTTPClient: &http.Client{}, ProtocolVersion: DefaultProtocolVersion, ClientInfo: ClientInfo{Name: "google-workspace-mcp", Version: version.Value}}
 	for _, option := range options {
 		option(c)
 	}
@@ -211,14 +213,20 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 		return Response{}, &TransportError{Err: err}
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxHostedResponseBytes+1))
 	if err != nil {
 		return Response{}, &TransportError{Err: err}
+	}
+	if len(body) > maxHostedResponseBytes {
+		return Response{}, &TransportError{Err: fmt.Errorf("hosted MCP response exceeds %d bytes", maxHostedResponseBytes)}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return Response{}, &HTTPError{StatusCode: response.StatusCode, Status: response.Status, Body: strings.TrimSpace(string(body)), RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
 	}
-	body = decodeSSE(body)
+	body, err = decodeSSE(body, id, response.Header.Get("Content-Type"))
+	if err != nil {
+		return Response{}, &TransportError{Err: err}
+	}
 	var result Response
 	if err := json.Unmarshal(body, &result); err != nil {
 		return Response{}, &TransportError{Err: fmt.Errorf("decode hosted MCP response: %w", err)}
@@ -319,34 +327,50 @@ func parseRetryAfter(value string) time.Duration {
 		return 0
 	}
 	if seconds, err := time.ParseDuration(strings.TrimSpace(value) + "s"); err == nil && seconds >= 0 {
-		return seconds
+		return capRetryAfter(seconds)
 	}
 	if at, err := http.ParseTime(value); err == nil {
 		if d := time.Until(at); d > 0 {
-			return d
+			return capRetryAfter(d)
 		}
 	}
 	return 0
 }
 
-func decodeSSE(body []byte) []byte {
-	text := string(body)
-	if !strings.Contains(text, "data:") {
-		return body
+func capRetryAfter(delay time.Duration) time.Duration {
+	if delay > 30*time.Second {
+		return 30 * time.Second
 	}
-	var dataLines []string
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+	return delay
+}
+
+func decodeSSE(body []byte, requestID any, contentType string) ([]byte, error) {
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0])), "text/event-stream") {
+		return body, nil
+	}
+	text := string(body)
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	for _, event := range strings.Split(text, "\n\n") {
+		var dataLines []string
+		for _, line := range strings.Split(event, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "data:") {
+				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			}
+		}
+		if len(dataLines) == 0 {
 			continue
 		}
-		if line == "" && len(dataLines) > 0 {
-			return []byte(strings.Join(dataLines, "\n"))
+		candidate := []byte(strings.Join(dataLines, "\n"))
+		var envelope struct {
+			ID any `json:"id"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(candidate))
+		decoder.UseNumber()
+		if decoder.Decode(&envelope) == nil && envelope.ID != nil && fmt.Sprint(envelope.ID) == fmt.Sprint(requestID) {
+			return candidate, nil
 		}
 	}
-	if len(dataLines) > 0 {
-		return []byte(strings.Join(dataLines, "\n"))
-	}
-	return body
+	return nil, fmt.Errorf("hosted MCP SSE response ID %v not found", requestID)
 }
