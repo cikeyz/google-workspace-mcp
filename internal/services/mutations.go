@@ -219,7 +219,6 @@ func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool)
 		}
 		copyArg("startTime", "start")
 		copyArg("endTime", "end")
-		copyCSV("addedAttendeeEmails", "attendees")
 	case "google_calendar_respond":
 		if !onlyLegacyArgs(args, "calendar_id", "event_id", "response") {
 			return nil, false

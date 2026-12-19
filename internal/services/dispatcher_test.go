@@ -457,6 +457,22 @@ func TestDocumentAndSlideAcknowledgementsMatchPythonSemantics(t *testing.T) {
 	}
 }
 
+func TestHostedCalendarPatchPreservesUnchangedAttendees(t *testing.T) {
+	args := map[string]any{
+		"calendar_id": "primary",
+		"event_id":    "event-1",
+		"attendees":   "__unchanged__",
+		"summary":     "Updated",
+	}
+	translated, supported := hostedMutationArgs("google_calendar_patch", args)
+	if !supported {
+		t.Fatal("calendar patch should remain hosted-compatible")
+	}
+	if _, ok := translated["addedAttendeeEmails"]; ok {
+		t.Fatalf("unchanged attendees leaked into hosted args: %#v", translated)
+	}
+}
+
 func TestResourceNamesKeepGooglePathSegments(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/people/c123" {
