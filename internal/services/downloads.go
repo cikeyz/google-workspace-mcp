@@ -79,6 +79,9 @@ func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (an
 		return nil, err
 	}
 	defer response.Body.Close()
+	if response.ContentLength > maxBytes {
+		return nil, fmt.Errorf("download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
 	directory, err := downloadDirectory()
 	if err != nil {
 		return nil, err
@@ -173,6 +176,9 @@ func (d *Dispatcher) driveRevisionDownload(ctx context.Context, args map[string]
 		return nil, err
 	}
 	defer response.Body.Close()
+	if response.ContentLength > maxBytes {
+		return nil, fmt.Errorf("revision download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
 	directory, err := downloadDirectory()
 	if err != nil {
 		return nil, err
