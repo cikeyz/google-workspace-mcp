@@ -90,6 +90,7 @@ func serveDaemon(ctx context.Context, server *http.Server, listener net.Listener
 		select {
 		case <-ctx.Done():
 		case <-shutdownStopped:
+			shutdownDone <- nil
 			return
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), daemonShutdownTimeout)

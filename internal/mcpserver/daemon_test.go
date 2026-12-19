@@ -111,6 +111,28 @@ func TestServeDaemonWaitsForInflightRequestDuringShutdown(t *testing.T) {
 	}
 }
 
+func TestServeDaemonCanceledClosedListenerDoesNotBlock(t *testing.T) {
+	for iteration := 0; iteration < 20; iteration++ {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		server := &http.Server{}
+		result := make(chan error, 1)
+		go func() { result <- serveDaemon(ctx, server, listener) }()
+		select {
+		case <-result:
+		case <-time.After(2 * time.Second):
+			t.Fatal("serveDaemon blocked after canceled context and closed listener")
+		}
+	}
+}
+
 func TestStreamableHTTPHandlerAdvertisesTools(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
