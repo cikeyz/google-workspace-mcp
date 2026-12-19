@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -22,20 +23,21 @@ func (d *Dispatcher) docsRead(ctx context.Context, args map[string]any) (any, er
 		return nil, err
 	}
 	text := extractDocumentText(document)
+	textChars := utf8.RuneCountInString(text)
 	maxChars := intArg(args, "max_chars", 30000)
 	if maxChars < 1 {
 		return nil, fmt.Errorf("max_chars must be positive")
 	}
-	if len(text) > maxChars {
-		text = text[:maxChars]
+	if textChars > maxChars {
+		text = string([]rune(text)[:maxChars])
 	}
 	result := map[string]any{
 		"document_id":    args["document_id"],
 		"title":          document["title"],
 		"revisionId":     document["revisionId"],
 		"text":           text,
-		"text_truncated": len(extractDocumentText(document)) > len(text),
-		"text_chars":     len(extractDocumentText(document)),
+		"text_truncated": textChars > maxChars,
+		"text_chars":     textChars,
 	}
 	if boolArg(args, "full", false) {
 		result["raw"] = document

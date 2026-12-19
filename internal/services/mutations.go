@@ -146,23 +146,10 @@ func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool)
 	}
 	switch name {
 	case "google_sheets_append", "google_sheets_update":
-		allowed := []string{"spreadsheet_id", "range_", "values", "value_input_option", "major_dimension", "allow_formulas"}
-		if name == "google_sheets_append" {
-			allowed = append(allowed, "insert_data_option", "overwrite_acknowledged")
-		}
-		if !onlyLegacyArgs(args, allowed...) {
-			return nil, false
-		}
-		if strings.TrimSpace(stringArg(args, "major_dimension", "ROWS")) != "ROWS" || boolArg(args, "allow_formulas", false) || (name == "google_sheets_append" && strings.TrimSpace(stringArg(args, "insert_data_option", "INSERT_ROWS")) != "INSERT_ROWS") {
-			return nil, false
-		}
-		copyArg("spreadsheetId", "spreadsheet_id")
-		copyArg("range", "range_")
-		copyArg("values", "values")
-		copyArg("valueInputOption", "value_input_option")
-		if name == "google_sheets_append" {
-			copyArg("insertDataOption", "insert_data_option")
-		}
+		// The hosted Sheets contracts do not expose the value/insert options
+		// needed to guarantee RAW writes and overwrite acknowledgement. Keep
+		// these mutations on the local REST path until the upstream schema does.
+		return nil, false
 	case "google_sheets_insert_dimension":
 		if !onlyLegacyArgs(args, "spreadsheet_id", "sheet_id", "dimension", "start_index", "end_index", "inherit_from_before") {
 			return nil, false

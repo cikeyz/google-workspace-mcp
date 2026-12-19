@@ -89,36 +89,29 @@ func TestHostedReadIsPrimary(t *testing.T) {
 	}
 }
 
-func TestHostedMutationApplyUsesHostedBackend(t *testing.T) {
-	var calls int
+func TestSheetsMutationStaysOnLocalREST(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
+		if r.URL.Path != "/v4/spreadsheets/sheet-id/values/Sheet1!A1" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		if r.URL.Query().Get("valueInputOption") != "RAW" {
+			t.Fatalf("valueInputOption = %q", r.URL.Query().Get("valueInputOption"))
+		}
 		var request map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Fatal(err)
 		}
-		if request["method"] != "tools/call" {
-			t.Fatalf("method = %#v", request["method"])
-		}
-		params := request["params"].(map[string]any)
-		if params["name"] != "update_values" {
-			t.Fatalf("hosted tool = %#v", params["name"])
-		}
-		arguments := params["arguments"].(map[string]any)
-		if arguments["spreadsheetId"] != "sheet-id" || arguments["range"] != "Sheet1!A1" {
-			t.Fatalf("hosted arguments = %#v", arguments)
+		if request["range"] != "Sheet1!A1" {
+			t.Fatalf("range = %#v", request["range"])
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"updated":true}}`))
+		_, _ = w.Write([]byte(`{"updatedRows":1}`))
 	}))
 	defer server.Close()
 	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
-	manifest, err := registry.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	router := NewHostedRouter(client, manifest)
-	dispatcher := NewWithHosted(nil, router)
+	api := googleapi.New(client)
+	api.BaseURL = server.URL
+	dispatcher := New(api)
 	result, err := dispatcher.Apply(context.Background(), "google_sheets_update", map[string]any{
 		"spreadsheet_id": "sheet-id",
 		"range_":         "Sheet1!A1",
@@ -127,10 +120,7 @@ func TestHostedMutationApplyUsesHostedBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 1 {
-		t.Fatalf("hosted calls = %d, want 1", calls)
-	}
-	if result.(map[string]any)["updated"] != true {
+	if result.(map[string]any)["updatedRows"] != float64(1) {
 		t.Fatalf("result = %#v", result)
 	}
 }
@@ -143,7 +133,7 @@ func TestHostedMutationArgsPreservesAndRefusesArguments(t *testing.T) {
 		"value_input_option": "RAW",
 		"insert_data_option": "INSERT_ROWS",
 	})
-	if !supported || args["valueInputOption"] != "RAW" || args["insertDataOption"] != "INSERT_ROWS" {
+	if supported {
 		t.Fatalf("hosted sheet arguments = %#v, supported = %v", args, supported)
 	}
 	args, supported = hostedMutationArgs("google_tasks_delete", map[string]any{"tasklist_id": "list-1", "task_id": "task-1"})
@@ -334,6 +324,15 @@ func TestHostedReadArgsRejectsLegacyOnlyArguments(t *testing.T) {
 	}
 }
 
+func TestHostedReadArgsKeepsContractSensitiveReadsLocal(t *testing.T) {
+	if _, supported := hostedReadArgs("google_docs_read", "read_document", map[string]any{"document_id": "doc-1"}); supported {
+		t.Fatal("Docs reads must remain on the local contract")
+	}
+	if _, supported := hostedReadArgs("google_drive_read_content", "get_file_content", map[string]any{"file_id": "file-1"}); supported {
+		t.Fatal("Drive content reads must remain on the local contract")
+	}
+}
+
 func TestHostedReadArgsMapsCalendarWindows(t *testing.T) {
 	args, supported := hostedReadArgs("google_calendar_list", "list_events", map[string]any{"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"})
 	if !supported || args["timeMin"] == nil || args["timeMax"] == nil {
@@ -346,6 +345,31 @@ func TestHostedReadArgsMapsCalendarWindows(t *testing.T) {
 
 func TestSheetsSafetyValidationRestored(t *testing.T) {
 	d := New(nil)
+	canonicalArgs := map[string]any{
+		"spreadsheet_id":     "sheet-1",
+		"range_":             "Sheet1!A1",
+		"values":             []any{[]any{"value"}},
+		"value_input_option": "raw",
+	}
+	if err := d.ValidateMutationArguments("google_sheets_update", canonicalArgs); err != nil {
+		t.Fatalf("lowercase RAW rejected: %v", err)
+	}
+	if canonicalArgs["value_input_option"] != "RAW" {
+		t.Fatalf("value_input_option was not canonicalized: %#v", canonicalArgs)
+	}
+	appendArgs := map[string]any{
+		"spreadsheet_id":         "sheet-1",
+		"range_":                 "Sheet1!A1",
+		"values":                 []any{[]any{"value"}},
+		"insert_data_option":     "overwrite",
+		"overwrite_acknowledged": true,
+	}
+	if err := d.ValidateMutationArguments("google_sheets_append", appendArgs); err != nil {
+		t.Fatalf("lowercase OVERWRITE rejected: %v", err)
+	}
+	if appendArgs["insert_data_option"] != "OVERWRITE" || appendArgs["value_input_option"] != "RAW" {
+		t.Fatalf("sheet options were not canonicalized: %#v", appendArgs)
+	}
 	formulaArgs := map[string]any{
 		"spreadsheet_id":     "sheet-1",
 		"range_":             "Sheet1!A1",
@@ -434,6 +458,27 @@ func TestDriveReadContentExportsGoogleNativeText(t *testing.T) {
 	}
 }
 
+func TestDocsReadTruncatesOnRuneBoundaries(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/documents/doc-1" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"title":"Doc","body":{"content":[{"paragraph":{"elements":[{"textRun":{"content":"😀éx"}}]}}]}}`))
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	api := googleapi.New(client)
+	result, err := New(api).Call(context.Background(), "google_docs_read", map[string]any{"document_id": "doc-1", "max_chars": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := result.(map[string]any)
+	if object["text"] != "😀é" || object["text_chars"] != 3 || object["text_truncated"] != true {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
 func TestGmailModifyLabelsUsesAbsoluteServiceURL(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/gmail/v1/users/me/messages/msg-1/modify" {
@@ -478,6 +523,11 @@ func TestDocumentAndSlideAcknowledgementsMatchPythonSemantics(t *testing.T) {
 	if err := d.ValidateMutationArguments("google_docs_update", map[string]any{"requests": []any{map[string]any{"deleteContentRange": map[string]any{}}}}); err == nil {
 		t.Fatal("expected destructive Docs acknowledgement")
 	}
+	for _, requestName := range []string{"deleteTab", "deleteHeader", "deleteFooter", "replaceNamedRangeContent", "deleteTableRow", "deleteTableColumn"} {
+		if err := d.ValidateMutationArguments("google_docs_update", map[string]any{"requests": []any{map[string]any{requestName: map[string]any{}}}}); err == nil {
+			t.Fatalf("expected destructive Docs acknowledgement for %s", requestName)
+		}
+	}
 	if err := d.ValidateMutationArguments("google_slides_update", map[string]any{
 		"requests":                 []any{map[string]any{"replaceAllText": map[string]any{"containsText": map[string]any{}, "replaceText": "x", "pageObjectIds": []any{"slide-1"}}}},
 		"destructive_acknowledged": true,
@@ -489,6 +539,21 @@ func TestDocumentAndSlideAcknowledgementsMatchPythonSemantics(t *testing.T) {
 		"destructive_acknowledged": true,
 	}); err == nil {
 		t.Fatal("expected deck-wide acknowledgement")
+	}
+	for _, requestName := range []string{"replaceAllShapesWithImage", "deleteTableRow", "deleteTableColumn", "deleteParagraphBullets"} {
+		args := map[string]any{
+			"requests":                 []any{map[string]any{requestName: map[string]any{}}},
+			"destructive_acknowledged": true,
+		}
+		if requestName == "replaceAllShapesWithImage" {
+			if err := d.ValidateMutationArguments("google_slides_update", args); err == nil {
+				t.Fatalf("expected deck-wide acknowledgement for %s", requestName)
+			}
+			args["deck_wide_acknowledged"] = true
+		}
+		if err := d.ValidateMutationArguments("google_slides_update", args); err != nil {
+			t.Fatalf("destructive Slides request %s rejected after acknowledgement: %v", requestName, err)
+		}
 	}
 }
 

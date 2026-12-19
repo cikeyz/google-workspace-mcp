@@ -41,10 +41,17 @@ func NewWithHosted(api *googleapi.Client, hosted *HostedRouter) *Dispatcher {
 func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any) error {
 	switch name {
 	case "google_sheets_update", "google_sheets_append":
+		if args == nil {
+			return errors.New("arguments are required")
+		}
 		valueInputOption := strings.ToUpper(strings.TrimSpace(stringArg(args, "value_input_option", "RAW")))
 		if valueInputOption != "RAW" && valueInputOption != "USER_ENTERED" {
 			return errors.New("value_input_option must be RAW or USER_ENTERED")
 		}
+		// Preserve the canonical Google Sheets enum in the staged arguments.
+		// Validation accepts case-insensitive input, while the API contract does
+		// not guarantee that lowercase enum values are accepted.
+		args["value_input_option"] = valueInputOption
 		if strings.TrimSpace(stringArg(args, "major_dimension", "ROWS")) != "ROWS" {
 			return errors.New("major_dimension must be ROWS")
 		}
@@ -56,6 +63,7 @@ func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any)
 			if insertDataOption == "OVERWRITE" && !boolArg(args, "overwrite_acknowledged", false) {
 				return errors.New("OVERWRITE clobbers existing cells: overwrite_acknowledged must be true")
 			}
+			args["insert_data_option"] = insertDataOption
 		}
 		if valueInputOption == "USER_ENTERED" && !boolArg(args, "allow_formulas", false) {
 			if row, col, value, ok := firstFormulaCell(args["values"]); ok {
@@ -120,8 +128,8 @@ func firstFormulaCell(values any) (row, col int, value string, ok bool) {
 				continue
 			}
 			if strings.ContainsRune(formulaLeads, []rune(trimmed)[0]) || strings.HasPrefix(text, "\t") {
-				if len(text) > 80 {
-					text = text[:80]
+				if len([]rune(text)) > 80 {
+					text = string([]rune(text)[:80])
 				}
 				return rowIndex + 1, colIndex + 1, text, true
 			}
@@ -142,7 +150,7 @@ func docsRequestsDestructive(raw any) bool {
 		}
 		for key := range request {
 			switch key {
-			case "deleteContentRange", "replaceAllText", "deleteTableRow", "deleteTableColumn":
+			case "deleteContentRange", "replaceAllText", "deleteTableRow", "deleteTableColumn", "deleteTab", "deleteHeader", "deleteFooter", "replaceNamedRangeContent", "deleteNamedRange", "deletePositionedObject":
 				return true
 			}
 		}
@@ -162,7 +170,7 @@ func slidesRequestsSafety(raw any) (destructive, deckWide bool) {
 		}
 		for key, rawValue := range request {
 			switch key {
-			case "deleteText", "deleteObject":
+			case "deleteText", "deleteObject", "deleteTableRow", "deleteTableColumn", "deleteParagraphBullets":
 				destructive = true
 			case "replaceAllText":
 				destructive = true
@@ -171,13 +179,29 @@ func slidesRequestsSafety(raw any) (destructive, deckWide bool) {
 					deckWide = true
 					continue
 				}
-				if ids, exists := value["pageObjectIds"].([]any); !exists || len(ids) == 0 {
+				if !hasAnyItems(value["pageObjectIds"]) {
+					deckWide = true
+				}
+			case "replaceAllShapesWithImage":
+				value, _ := rawValue.(map[string]any)
+				if !hasAnyItems(value["pageObjectIds"]) {
 					deckWide = true
 				}
 			}
 		}
 	}
 	return destructive, deckWide
+}
+
+func hasAnyItems(value any) bool {
+	switch items := value.(type) {
+	case []any:
+		return len(items) > 0
+	case []string:
+		return len(items) > 0
+	default:
+		return false
+	}
 }
 
 func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any) (result any, err error) {
