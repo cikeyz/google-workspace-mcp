@@ -239,7 +239,7 @@ These capabilities exist in GA hosted Google Workspace MCP servers, fall within 
 | `google_tasks_undelete_task` | `tasks` | `undelete_task` | `write` | `/mcp/v1`, `/mcp/v1self` | Restores a deleted task. |
 | `google_tasks_update_task_list` | `tasks` | `update_task_list` | `write` | `/mcp/v1`, `/mcp/v1self` | Renames an existing task list. |
 
-## Regeneration and Verification
+## Verification
 
 Validate the embedded manifest and runtime packages (no credentials or network calls):
 
