@@ -357,6 +357,19 @@ func TestDriveReadContentRejectsNegativeStart(t *testing.T) {
 	}
 }
 
+func TestDriveReadContentRejectsUnboundedStart(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("unbounded start should be rejected before an HTTP request")
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	_, err := New(api).Call(context.Background(), "google_drive_read_content", map[string]any{"file_id": "file-1", "start_char": 1_000_001})
+	if err == nil || !strings.Contains(err.Error(), "start_char") {
+		t.Fatalf("error = %v, want start_char validation", err)
+	}
+}
+
 func TestDriveReadContentExportsGoogleNativeText(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

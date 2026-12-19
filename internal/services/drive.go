@@ -135,6 +135,7 @@ func (d *Dispatcher) driveRecent(ctx context.Context, args map[string]any) (any,
 }
 
 func (d *Dispatcher) driveReadContent(ctx context.Context, args map[string]any) (any, error) {
+	const maxStartChars = 1_000_000
 	id, err := escapedID(args, "file_id")
 	if err != nil {
 		return nil, err
@@ -146,6 +147,9 @@ func (d *Dispatcher) driveReadContent(ctx context.Context, args map[string]any) 
 	}
 	if start < 0 {
 		return nil, errors.New("start_char must be non-negative")
+	}
+	if start > maxStartChars {
+		return nil, fmt.Errorf("start_char must be at most %d", maxStartChars)
 	}
 	metadata, err := d.get(ctx, "/drive/v3/files/"+id, url.Values{
 		"supportsAllDrives": {"true"},
