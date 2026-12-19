@@ -653,6 +653,18 @@ func TestHostedResultNormalizationAcceptsWorkspaceKeys(t *testing.T) {
 	}
 }
 
+func TestDriveChangesNormalizationPreservesRestartCursor(t *testing.T) {
+	result := normalizeLegacyResult("google_drive_changes", nil, map[string]any{
+		"changes":           []any{map[string]any{"fileId": "file-1"}},
+		"nextPageToken":     "next-1",
+		"newStartPageToken": "restart-1",
+	})
+	object := result.(map[string]any)
+	if got := object["new_start_page_token"]; got != "restart-1" {
+		t.Fatalf("new_start_page_token = %#v", got)
+	}
+}
+
 func TestDocumentAndSlideAcknowledgementsMatchPythonSemantics(t *testing.T) {
 	d := New(nil)
 	if err := d.ValidateMutationArguments("google_docs_update", map[string]any{"requests": []any{map[string]any{"insertText": map[string]any{}}}}); err != nil {

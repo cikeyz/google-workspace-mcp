@@ -723,6 +723,11 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 	if incomplete, ok := object["incompleteSearch"].(bool); ok {
 		out["incomplete_search"] = incomplete
 	}
+	// Drive changes returns a new cursor when the page stream is exhausted.
+	// Preserve it so callers can persist the cursor before polling again.
+	if newStartPageToken := stringValue(object["newStartPageToken"]); newStartPageToken != "" {
+		out["new_start_page_token"] = newStartPageToken
+	}
 	if total, ok := object["resultSizeEstimate"]; ok {
 		out["result_size_estimate"] = total
 	}
