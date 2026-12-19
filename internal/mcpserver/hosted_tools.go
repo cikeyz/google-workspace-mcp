@@ -24,6 +24,9 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 				inputSchema = discovered
 			}
 		}
+		if capability.Mutability == "write" {
+			inputSchema = addHostedWriteAcknowledgement(inputSchema)
+		}
 		readOnly := capability.Mutability != "write"
 		destructive := capability.Mutability == "write"
 		openWorld := true
@@ -53,11 +56,21 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 		return toolError(fmt.Errorf("%s: %w", capability.ProposedName, err)), nil
 	}
 	if capability.Mutability == "write" {
+		acknowledged, _ := arguments["destructive_acknowledged"].(bool)
+		if !acknowledged {
+			return toolError(fmt.Errorf("%s requires destructive_acknowledged=true before staging", capability.ProposedName)), nil
+		}
 		if dispatcher == nil || dispatcher.Hosted == nil {
 			return toolError(services.ErrUnavailable), nil
 		}
+		applyArguments := make(map[string]any, len(arguments))
+		for key, value := range arguments {
+			if key != "destructive_acknowledged" {
+				applyArguments[key] = value
+			}
+		}
 		apply := func(applyCtx context.Context) (any, error) {
-			return dispatcher.CallHostedCapability(applyCtx, capability, arguments)
+			return dispatcher.CallHostedCapability(applyCtx, capability, applyArguments)
 		}
 		envelope, err := server.Staged.Stage(staging.Operation{
 			Tool:    capability.ProposedName,
@@ -79,6 +92,26 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 		return toolError(callErr), nil
 	}
 	return toolResult(value), nil
+}
+
+func addHostedWriteAcknowledgement(schema map[string]any) map[string]any {
+	result := make(map[string]any, len(schema)+1)
+	for key, value := range schema {
+		result[key] = value
+	}
+	properties := make(map[string]any)
+	if existing, ok := result["properties"].(map[string]any); ok {
+		for key, value := range existing {
+			properties[key] = value
+		}
+	}
+	result["properties"] = properties
+	properties["destructive_acknowledged"] = map[string]any{
+		"type":        "boolean",
+		"description": "Explicitly confirm this staged hosted mutation.",
+		"default":     false,
+	}
+	return result
 }
 
 func rawArguments(request *mcp.CallToolRequest) (map[string]any, error) {

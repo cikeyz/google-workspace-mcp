@@ -27,6 +27,10 @@ func TestHostedOnlyWriteStagesAndCommitsThroughHostedRouter(t *testing.T) {
 		if !ok || params["name"] != "create_draft" {
 			t.Fatalf("params = %#v", params)
 		}
+		arguments, _ := params["arguments"].(map[string]any)
+		if _, ok := arguments["destructive_acknowledged"]; ok {
+			t.Fatalf("internal acknowledgement leaked upstream: %#v", arguments)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"draft_id":"d1"}}`))
 	}))
@@ -63,9 +67,20 @@ func TestHostedOnlyWriteStagesAndCommitsThroughHostedRouter(t *testing.T) {
 	}
 	defer clientSession.Close()
 
-	stageResult, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+	rejected, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "google_gmail_create_draft",
 		Arguments: map[string]any{"subject": "draft"},
+	})
+	if err != nil || !rejected.IsError {
+		t.Fatalf("unacknowledged hosted write = %#v err = %v", rejected, err)
+	}
+	if len(manager.List().Operations) != 0 {
+		t.Fatal("unacknowledged hosted write was staged")
+	}
+
+	stageResult, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "google_gmail_create_draft",
+		Arguments: map[string]any{"subject": "draft", "destructive_acknowledged": true},
 	})
 	if err != nil || stageResult.IsError {
 		t.Fatalf("stage result = %#v err = %v", stageResult, err)
@@ -83,5 +98,28 @@ func TestHostedOnlyWriteStagesAndCommitsThroughHostedRouter(t *testing.T) {
 	}
 	if len(manager.List().Operations) != 0 {
 		t.Fatal("successful hosted commit remained staged")
+	}
+}
+
+func TestHostedWriteRequiresExplicitAcknowledgement(t *testing.T) {
+	schema := addHostedWriteAcknowledgement(map[string]any{"type": "object"})
+	properties := schema["properties"].(map[string]any)
+	ack := properties["destructive_acknowledged"].(map[string]any)
+	if ack["type"] != "boolean" || ack["default"] != false {
+		t.Fatalf("acknowledgement schema = %#v", ack)
+	}
+}
+
+func TestHostedWriteAcknowledgementDoesNotMutateDiscoveredSchema(t *testing.T) {
+	discovered := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"subject": map[string]any{"type": "string"}},
+	}
+	result := addHostedWriteAcknowledgement(discovered)
+	if _, ok := discovered["properties"].(map[string]any)["destructive_acknowledged"]; ok {
+		t.Fatal("discovered schema was mutated")
+	}
+	if _, ok := result["properties"].(map[string]any)["subject"]; !ok {
+		t.Fatal("existing discovered property was lost")
 	}
 }
