@@ -1,0 +1,122 @@
+package auth
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/cikeyz/google-workspace-mcp/internal/state"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
+)
+
+var ErrCredentialsMissing = errors.New("google workspace credentials are missing")
+
+type clientSecretEnvelope struct {
+	Installed *oauthClient `json:"installed"`
+	Web       *oauthClient `json:"web"`
+}
+
+type oauthClient struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+	TokenURI     string `json:"token_uri"`
+}
+
+type tokenEnvelope struct {
+	AccessToken      string   `json:"token"`
+	AccessTokenAlias string   `json:"access_token"`
+	TokenType        string   `json:"token_type"`
+	RefreshToken     string   `json:"refresh_token"`
+	Expiry           string   `json:"expiry"`
+	TokenURI         string   `json:"token_uri"`
+	ClientID         string   `json:"client_id"`
+	ClientSecret     string   `json:"client_secret"`
+	Scopes           []string `json:"scopes"`
+}
+
+// LoadTokenSource reads the existing Python-compatible credential files from
+// the resolved state directory. It never logs token or client-secret values.
+func LoadTokenSource(ctx context.Context, paths state.Paths) (oauth2.TokenSource, error) {
+	secret, err := readClient(paths.ClientSecret)
+	if err != nil {
+		return nil, err
+	}
+	token, err := readToken(paths.Token)
+	if err != nil {
+		return nil, err
+	}
+	config := &oauth2.Config{
+		ClientID:     firstNonEmpty(secret.ClientID, token.ClientID),
+		ClientSecret: firstNonEmpty(secret.ClientSecret, token.ClientSecret),
+		Endpoint: oauth2.Endpoint{
+			AuthURL:  "https://accounts.google.com/o/oauth2/auth",
+			TokenURL: firstNonEmpty(secret.TokenURI, token.TokenURI, google.Endpoint.TokenURL),
+		},
+		Scopes: token.Scopes,
+	}
+	if config.ClientID == "" || config.ClientSecret == "" || token.RefreshToken == "" {
+		return nil, fmt.Errorf("%w: incomplete OAuth client or refresh token", ErrCredentialsMissing)
+	}
+	return config.TokenSource(ctx, token.OAuthToken()), nil
+}
+
+func readClient(path string) (*oauthClient, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read OAuth client metadata: %w", err)
+	}
+	var envelope clientSecretEnvelope
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return nil, fmt.Errorf("decode OAuth client metadata: %w", err)
+	}
+	client := envelope.Installed
+	if client == nil {
+		client = envelope.Web
+	}
+	if client == nil {
+		return nil, fmt.Errorf("%w: client metadata has no installed or web client", ErrCredentialsMissing)
+	}
+	return client, nil
+}
+
+func readToken(path string) (*tokenEnvelope, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read OAuth token: %w", err)
+	}
+	var raw tokenEnvelope
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("decode OAuth token: %w", err)
+	}
+	access := firstNonEmpty(raw.AccessToken, raw.AccessTokenAlias)
+	if access == "" && raw.RefreshToken == "" {
+		return nil, fmt.Errorf("%w: token has no access or refresh token", ErrCredentialsMissing)
+	}
+	raw.AccessToken = access
+	if raw.TokenType == "" {
+		raw.TokenType = "Bearer"
+	}
+	if raw.Expiry == "" {
+		raw.Expiry = time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	}
+	return &raw, nil
+}
+
+func (t *tokenEnvelope) OAuthToken() *oauth2.Token {
+	expiry, _ := time.Parse(time.RFC3339, strings.TrimSpace(t.Expiry))
+	return &oauth2.Token{AccessToken: t.AccessToken, TokenType: t.TokenType, RefreshToken: t.RefreshToken, Expiry: expiry}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
