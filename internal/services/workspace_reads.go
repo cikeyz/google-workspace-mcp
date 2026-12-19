@@ -1,0 +1,385 @@
+package services
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"golang.org/x/net/html"
+)
+
+func (d *Dispatcher) docsRead(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "document_id")
+	if err != nil {
+		return nil, err
+	}
+	document, err := d.getAt(ctx, "https://docs.googleapis.com", "/v1/documents/"+id, nil)
+	if err != nil {
+		return nil, err
+	}
+	text := extractDocumentText(document)
+	maxChars := intArg(args, "max_chars", 30000)
+	if maxChars < 1 {
+		return nil, fmt.Errorf("max_chars must be positive")
+	}
+	if len(text) > maxChars {
+		text = text[:maxChars]
+	}
+	result := map[string]any{
+		"document_id":    args["document_id"],
+		"title":          document["title"],
+		"revisionId":     document["revisionId"],
+		"text":           text,
+		"text_truncated": len(extractDocumentText(document)) > len(text),
+		"text_chars":     len(extractDocumentText(document)),
+	}
+	if boolArg(args, "full", false) {
+		result["raw"] = document
+	}
+	return result, nil
+}
+
+func (d *Dispatcher) formsList(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{"q": {"mimeType = 'application/vnd.google-apps.form' and trashed = false"}}
+	queryInt(query, "pageSize", intArg(args, "max_results", 20))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	query.Set("fields", "nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink)")
+	return d.get(ctx, "/drive/v3/files", query)
+}
+
+func (d *Dispatcher) formsGet(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "form_id")
+	if err != nil {
+		return nil, err
+	}
+	return d.getAt(ctx, "https://forms.googleapis.com", "/v1/forms/"+id, nil)
+}
+
+func (d *Dispatcher) formsResponses(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "form_id")
+	if err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	queryInt(query, "pageSize", intArg(args, "max_results", 50))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.getAt(ctx, "https://forms.googleapis.com", "/v1/forms/"+id+"/responses", query)
+}
+
+func (d *Dispatcher) gmailSearch(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{}
+	queryString(query, "q", stringArg(args, "query", ""))
+	queryInt(query, "maxResults", intArg(args, "max_results", 10))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/messages", query)
+}
+
+func (d *Dispatcher) gmailGet(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "message_id")
+	if err != nil {
+		return nil, err
+	}
+	query := url.Values{"format": {"full"}}
+	message, err := d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/messages/"+id, query)
+	if err != nil {
+		return nil, err
+	}
+	rawBody := extractGmailBody(message["payload"])
+	start := intArg(args, "start_char", 0)
+	if start < 0 {
+		start = 0
+	}
+	full := boolArg(args, "full", false)
+	maxChars := intArg(args, "max_body_chars", 8000)
+	end := len(rawBody)
+	if !full {
+		if maxChars < 0 {
+			maxChars = 0
+		}
+		if start+maxChars < end {
+			end = start + maxChars
+		}
+	}
+	if start > len(rawBody) {
+		start = len(rawBody)
+	}
+	if end < start {
+		end = start
+	}
+	body := rawBody[start:end]
+	result := map[string]any{
+		"id":             args["message_id"],
+		"threadId":       message["threadId"],
+		"headers":        gmailHeaders(message["payload"]),
+		"labelIds":       message["labelIds"],
+		"snippet":        message["snippet"],
+		"internalDate":   message["internalDate"],
+		"sizeEstimate":   message["sizeEstimate"],
+		"attachments":    gmailAttachments(message["payload"]),
+		"body":           body,
+		"body_start":     start,
+		"body_truncated": end < len(rawBody),
+		"body_chars":     len(rawBody),
+	}
+	if end < len(rawBody) {
+		result["next_start_char"] = end
+	} else {
+		result["next_start_char"] = nil
+	}
+	return result, nil
+}
+
+func extractDocumentText(value any) string {
+	object, _ := value.(map[string]any)
+	if tabs, ok := object["tabs"].([]any); ok && len(tabs) > 0 {
+		var builder strings.Builder
+		for _, tab := range tabs {
+			if tabObject, ok := tab.(map[string]any); ok {
+				if documentTab, ok := tabObject["documentTab"].(map[string]any); ok {
+					builder.WriteString(extractDocumentTabText(documentTab))
+				}
+			}
+		}
+		return builder.String()
+	}
+	if body, ok := object["body"].(map[string]any); ok {
+		return extractDocumentTabText(body)
+	}
+	return ""
+}
+
+func extractDocumentTabText(tab map[string]any) string {
+	var builder strings.Builder
+	content, _ := tab["body"].(map[string]any)
+	if content == nil {
+		content = tab
+	}
+	elements, _ := content["content"].([]any)
+	for _, element := range elements {
+		entry, _ := element.(map[string]any)
+		if paragraph, ok := entry["paragraph"].(map[string]any); ok {
+			runs, _ := paragraph["elements"].([]any)
+			for _, run := range runs {
+				runObject, _ := run.(map[string]any)
+				textRun, _ := runObject["textRun"].(map[string]any)
+				text, _ := textRun["content"].(string)
+				builder.WriteString(text)
+			}
+			continue
+		}
+		if table, ok := entry["table"].(map[string]any); ok {
+			rows, _ := table["tableRows"].([]any)
+			for _, row := range rows {
+				rowObject, _ := row.(map[string]any)
+				cells, _ := rowObject["tableCells"].([]any)
+				values := make([]string, 0, len(cells))
+				for _, cell := range cells {
+					cellObject, _ := cell.(map[string]any)
+					values = append(values, strings.TrimSpace(extractDocumentTabText(cellObject)))
+				}
+				builder.WriteString(strings.Join(values, " | ") + "\n")
+			}
+			continue
+		}
+		if toc, ok := entry["tableOfContents"].(map[string]any); ok {
+			builder.WriteString(extractDocumentTabText(toc))
+		}
+	}
+	return builder.String()
+}
+
+func extractGmailBody(value any) string {
+	plain, fallback := gmailBodyCandidates(value)
+	if plain != "" {
+		return plain
+	}
+	return fallback
+}
+
+func gmailBodyCandidates(value any) (plain, fallback string) {
+	object, ok := value.(map[string]any)
+	if !ok {
+		return "", ""
+	}
+	mimeType, _ := object["mimeType"].(string)
+	body, _ := object["body"].(map[string]any)
+	data, _ := body["data"].(string)
+	if data != "" {
+		decoded, err := base64.RawURLEncoding.DecodeString(data)
+		if err != nil {
+			decoded, err = base64.URLEncoding.DecodeString(data)
+		}
+		if err == nil {
+			text := string(decoded)
+			if mimeType == "text/plain" {
+				plain = text
+			} else if mimeType == "text/html" {
+				fallback = stripHTML(text)
+			} else {
+				fallback = text
+			}
+		}
+	}
+	parts, _ := object["parts"].([]any)
+	for _, part := range parts {
+		partPlain, partFallback := gmailBodyCandidates(part)
+		if plain == "" && partPlain != "" {
+			plain = partPlain
+		}
+		if fallback == "" && partFallback != "" {
+			fallback = partFallback
+		}
+	}
+	return plain, fallback
+}
+
+func stripHTML(value string) string {
+	tokenizer := html.NewTokenizer(strings.NewReader(value))
+	parts := make([]string, 0)
+	for {
+		token := tokenizer.Next()
+		if token == html.ErrorToken {
+			break
+		}
+		if token == html.TextToken {
+			text := strings.TrimSpace(string(tokenizer.Raw()))
+			if text != "" {
+				parts = append(parts, text)
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func gmailHeaders(value any) map[string]string {
+	result := map[string]string{}
+	object, _ := value.(map[string]any)
+	headers, _ := object["headers"].([]any)
+	for _, item := range headers {
+		entry, _ := item.(map[string]any)
+		name, _ := entry["name"].(string)
+		value, _ := entry["value"].(string)
+		if name != "" {
+			result[name] = value
+		}
+	}
+	return result
+}
+
+func gmailAttachments(value any) []any {
+	attachments := []any{}
+	var visit func(any)
+	visit = func(current any) {
+		object, ok := current.(map[string]any)
+		if !ok {
+			if list, ok := current.([]any); ok {
+				for _, child := range list {
+					visit(child)
+				}
+			}
+			return
+		}
+		if id, ok := object["attachmentId"].(string); ok && id != "" {
+			size := any(nil)
+			if body, ok := object["body"].(map[string]any); ok {
+				size = body["size"]
+			}
+			attachments = append(attachments, map[string]any{"id": id, "filename": object["filename"], "mimeType": object["mimeType"], "size": size})
+		}
+		visit(object["parts"])
+	}
+	visit(value)
+	return attachments
+}
+
+func (d *Dispatcher) gmailThreadGet(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "thread_id")
+	if err != nil {
+		return nil, err
+	}
+	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/threads/"+id, url.Values{"format": {"full"}})
+}
+
+func (d *Dispatcher) gmailLabelsList(ctx context.Context, _ map[string]any) (any, error) {
+	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/labels", nil)
+}
+
+func (d *Dispatcher) gmailSearchThreads(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{}
+	queryString(query, "q", stringArg(args, "query", ""))
+	queryString(query, "labelIds", stringArg(args, "label_ids", ""))
+	queryInt(query, "maxResults", intArg(args, "max_results", 10))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/threads", query)
+}
+
+func (d *Dispatcher) calendarList(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{}
+	queryInt(query, "maxResults", intArg(args, "max_results", 25))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	queryString(query, "timeMin", stringArg(args, "start", ""))
+	queryString(query, "timeMax", stringArg(args, "end", ""))
+	queryString(query, "q", stringArg(args, "q", stringArg(args, "query", "")))
+	queryString(query, "timeZone", stringArg(args, "time_zone", ""))
+	queryString(query, "fields", stringArg(args, "fields", ""))
+	query.Set("singleEvents", "true")
+	query.Set("orderBy", "startTime")
+	calendarID := url.PathEscape(stringArg(args, "calendar_id", "primary"))
+	return d.get(ctx, "/calendar/v3/calendars/"+calendarID+"/events", query)
+}
+
+func (d *Dispatcher) calendarGet(ctx context.Context, args map[string]any) (any, error) {
+	eventID, err := escapedID(args, "event_id")
+	if err != nil {
+		return nil, err
+	}
+	calendarID := url.PathEscape(stringArg(args, "calendar_id", "primary"))
+	return d.get(ctx, "/calendar/v3/calendars/"+calendarID+"/events/"+eventID, nil)
+}
+
+func (d *Dispatcher) calendarFreeBusy(ctx context.Context, args map[string]any) (any, error) {
+	start := stringArg(args, "time_min", "")
+	end := stringArg(args, "time_max", "")
+	if start == "" || end == "" {
+		return nil, fmt.Errorf("time_min and time_max are required")
+	}
+	ids := []any{}
+	if values, ok := args["calendar_ids"].([]any); ok {
+		for _, value := range values {
+			if id, ok := value.(string); ok {
+				ids = append(ids, map[string]string{"id": id})
+			}
+		}
+	}
+	if len(ids) == 0 {
+		ids = append(ids, map[string]string{"id": "primary"})
+	}
+	body := map[string]any{"timeMin": start, "timeMax": end, "items": ids}
+	var result map[string]any
+	if err := d.API.DoJSON(ctx, http.MethodPost, "/calendar/v3/freeBusy", nil, body, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (d *Dispatcher) calendarListCalendars(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{}
+	queryInt(query, "maxResults", intArg(args, "max_results", 50))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.get(ctx, "/calendar/v3/users/me/calendarList", query)
+}
+
+func (d *Dispatcher) calendarSearchEvents(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{"singleEvents": {"true"}, "orderBy": {"startTime"}}
+	queryString(query, "q", stringArg(args, "q", stringArg(args, "query", "")))
+	queryString(query, "timeMin", stringArg(args, "start", ""))
+	queryString(query, "timeMax", stringArg(args, "end", ""))
+	queryString(query, "timeZone", stringArg(args, "time_zone", ""))
+	queryInt(query, "maxResults", intArg(args, "max_results", 25))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	calendarID := url.PathEscape(stringArg(args, "calendar_id", "primary"))
+	return d.get(ctx, "/calendar/v3/calendars/"+calendarID+"/events", query)
+}

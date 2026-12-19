@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img alt="Python 3.14" src="https://img.shields.io/badge/python-3.14-3776AB.svg?logo=python&logoColor=white">
+  <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-00ADD8.svg?logo=go&logoColor=white">
   <img alt="Version" src="https://img.shields.io/badge/version-v2.6.0-blue.svg?logo=git&logoColor=white">
   <a href="https://deepwiki.com/cikeyz/google-workspace-mcp"><img alt="Ask DeepWiki" src="https://deepwiki.com/badge.svg"></a>
 </p>
@@ -36,9 +36,8 @@
 > ID-prefixed for collision safety. See [v2.6 migration notes](docs/DRIVE-HARDENING.md).
 >
 > v2.1 changed all list tools from bare arrays to cursor envelopes
-> (`items`, `next_page_token`, `has_more`). See
-> [`docs/MIGRATION-v2.md`](docs/MIGRATION-v2.md). Pin the `v2.0` tag to stay
-> on the old shapes.
+> (`items`, `next_page_token`, `has_more`). The Go runtime preserves those
+> envelopes and the compatibility notes live in `docs/go-port-inventory.md`.
 
 ## Why this server
 
@@ -86,7 +85,9 @@ Drive v3 security and timestamp uploads: [Drive hardening and Cloud Console chec
 ```mermaid
 flowchart LR
   Client[MCP client] --> Stdio[MCP stdio]
-  Stdio --> Tools[90 Workspace tools + 4 prompts]
+  Remote[MCP client or VPS caller] --> HTTP[Streamable HTTP 2026-07-28]
+  Stdio --> Tools[90 legacy + 45 hosted Workspace tools + 4 prompts]
+  HTTP --> Tools
   Tools --> Stage[Staged-write gate]
   Stage --> Google[Google APIs]
   Tools --> State[(State home)]
@@ -94,13 +95,19 @@ flowchart LR
   State --> Audit[Audit log]
 ```
 
+The Go runtime preserves the existing tool surface and is the native deployment
+path. It supports standalone stdio, a shared Streamable HTTP daemon, and a thin
+stdio shim that forwards to that daemon. The repository contains only the Go
+runtime and its compatibility manifest. The runtime is the sole supported
+deployment path.
+
 ## Quick start
 
 ### Requirements
 
-- Python 3.11+ (developed and CI-tested on 3.14; `.python-version` pins 3.14)
+- Go 1.27 or newer
 - A Google Cloud project with the 11 Workspace APIs enabled and a Desktop
-  OAuth client (see `docs/SKILL.md` for the click path)
+  OAuth client
 - An MCP client that can launch stdio
 
 ### Windows PowerShell
@@ -108,37 +115,53 @@ flowchart LR
 ```powershell
 git clone https://github.com/cikeyz/google-workspace-mcp.git
 Set-Location google-workspace-mcp
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+go build -o bin/google-workspace.exe ./cmd/google-workspace
 $env:GOOGLE_WORKSPACE_HOME = "$PWD\state"
-python setup/setup.py --client-secret C:\path\to\client_secret.json
-python setup/setup.py --auth-url
+.\bin\google-workspace.exe client-secret C:\path\to\client_secret.json
+.\bin\google-workspace.exe auth-url
 ```
 
 Open the printed URL, approve all scopes, then exchange the redirect:
 
 ```powershell
-python setup/setup.py --auth-code '<paste-the-redirect-url>'
-python setup/tests/verify_server.py
+.\bin\google-workspace.exe auth-code '<paste-the-redirect-url>'
+.\bin\google-workspace.exe auth-check
 ```
 
-Expect `RESULT: ALL CHECKS PASSED`.
+Expect `AUTHENTICATED`.
 
 ### macOS or Linux
 
 ```bash
 git clone https://github.com/cikeyz/google-workspace-mcp.git
 cd google-workspace-mcp
-python3.14 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+go build -o bin/google-workspace ./cmd/google-workspace
 export GOOGLE_WORKSPACE_HOME="$PWD/state"
-python setup/setup.py --client-secret /path/to/client_secret.json
-python setup/setup.py --auth-url
-python setup/setup.py --auth-code '<paste-the-redirect-url>'
-python setup/tests/verify_server.py
+./bin/google-workspace client-secret /path/to/client_secret.json
+./bin/google-workspace auth-url
+./bin/google-workspace auth-code '<paste-the-redirect-url>'
+./bin/google-workspace auth-check
 ```
+
+### Go runtime and shared daemon
+
+Build the native runtime after OAuth state exists in `GOOGLE_WORKSPACE_HOME`:
+
+```powershell
+go build -o bin/google-workspace.exe ./cmd/google-workspace
+.\bin\google-workspace.exe version
+```
+
+Run the default standalone stdio server with `bin/google-workspace.exe`. For a
+shared local daemon, set `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` and run
+`bin/google-workspace.exe daemon`. It listens on `127.0.0.1:8765` by default. A client that must keep stdio can run
+`bin/google-workspace.exe shim`, with `GOOGLE_WORKSPACE_MCP_DAEMON_URL` pointing
+to the daemon's `/mcp` endpoint.
+
+For a VPS, set `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` to the intended bind address
+and set `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`. Non-loopback binds are rejected
+without the token. Put TLS and any additional network policy in the VPS
+reverse proxy.
 
 Testing-mode OAuth clients need weekly re-consent unless the app is verified.
 
@@ -148,8 +171,8 @@ Testing-mode OAuth clients need weekly re-consent unless the app is verified.
 {
   "mcpServers": {
     "Google Workspace": {
-      "command": "C:\\path\\to\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\path\\to\\server.py"],
+      "command": "C:\\path\\to\\bin\\google-workspace.exe",
+      "args": [],
       "env": {
         "GOOGLE_WORKSPACE_HOME": "C:\\path\\to\\state"
       }
@@ -223,11 +246,11 @@ alongside commits in `logs/google-write-audit.jsonl`.
 
 ## Pagination
 
-```python
-page = gmail_search("is:unread", 10)
+```text
+page = google_gmail_search(query="is:unread", max_results=10)
 msgs = page["items"]
 while page["has_more"]:
-    page = gmail_search("is:unread", 10, page_token=page["next_page_token"])
+    page = google_gmail_search(query="is:unread", max_results=10, page_token=page["next_page_token"])
     msgs += page["items"]
 ```
 
@@ -241,6 +264,11 @@ Empty results are `{"items": [], "has_more": false}`, never an error.
 | `GOOGLE_TOKEN_PATH` | `<state>/google_token.json` | OAuth token override |
 | `GOOGLE_CLIENT_SECRET_PATH` | `<state>/google_client_secret.json` | OAuth client override |
 | `GOOGLE_DOWNLOAD_DIR` | `<state>/downloads/google` | Download target |
+| `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` | `127.0.0.1:8765` | Streamable HTTP daemon bind address |
+| `GOOGLE_WORKSPACE_MCP_DAEMON_URL` | `http://127.0.0.1:8765/mcp` | stdio shim target |
+| `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` | Empty | Bearer token for daemon requests. Required by default for all binds |
+| `GOOGLE_WORKSPACE_MCP_ALLOW_INSECURE_LOOPBACK` | `false` | Explicitly allow an unauthenticated loopback daemon |
+| `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY` | `false` | Refresh hosted `tools/list` schemas before registration |
 | `GOOGLE_REDIRECT_URI` | `http://localhost:1` | OAuth redirect override |
 | `GW_FIXTURE_DOC_ID` | Empty | Test fixture: readable Doc |
 | `GW_FIXTURE_FORM_ID` | Empty | Test fixture: readable Form |
@@ -248,7 +276,9 @@ Empty results are `{"items": [], "has_more": false}`, never an error.
 
 ## Transport and security
 
-Stdio only. No listening ports, no network surface beyond Google's own APIs.
+Standalone mode uses stdio and opens no listening port. Daemon mode exposes
+MCP Streamable HTTP for shared local or VPS use. Non-loopback daemon binds
+require `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`.
 
 - `state/` holds a Gmail-capable OAuth grant. Keep the directory
   user-private and never commit it (already in `.gitignore`).
@@ -262,15 +292,13 @@ Stdio only. No listening ports, no network surface beyond Google's own APIs.
 
 ```powershell
 $env:GOOGLE_WORKSPACE_HOME = "$PWD\state"
-.\.venv\Scripts\python.exe setup\tests\verify_server.py
-.\.venv\Scripts\python.exe setup\tests\test_server.py
+go test ./...
+go vet ./...
+go build -o bin/google-workspace.exe ./cmd/google-workspace
 ```
 
-`verify_server.py` is the quick battery (no writes). `test_server.py` runs
-full stage-commit-verify-cleanup cycles across services and must finish with
-`RESULT: ALL CHECKS PASSED` and zero `GW-TEST-` residue. Set
-`GW_FIXTURE_DOC_ID` and `GW_FIXTURE_FORM_ID` for full coverage; fixture checks
-skip otherwise.
+The Go tests are offline and do not mutate Google Workspace. Live calls require
+an authenticated state home and should be run against an isolated fixture.
 
 ## Upstream and license
 
@@ -282,14 +310,22 @@ Released under the [MIT License](LICENSE).
 
 ## Contributing
 
-1. Fork the project
-2. Create your feature branch (`git checkout -b feature/my-change`)
-3. Commit your changes (`git commit -m 'Add my change'`)
-4. Push to the branch (`git push origin feature/my-change`)
-5. Open a Pull Request
+1. Branch from `master`. Use `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, or
+   `chore/<topic>` and keep one focused change per pull request.
+2. Use conventional commit and pull request titles such as `feat: add ...`,
+   `fix: correct ...`, `docs: update ...`, or `chore: maintain ...`.
+3. Complete the repository pull request template with the problem, solution,
+   changelog, traceability, test results, safety impact, and any unverified
+   checks.
+4. Run `go test -count=1 ./...`, `go vet ./...`, `go build ./...`,
+   `gofmt -l .`, and `git diff --check` before pushing.
+5. Open a ready-for-review pull request. Address every review comment and
+   squash-merge only after the required checks pass.
+6. Do not add credentials, generated state, or AI attribution to commits or
+   pull request text.
 
 Reads are free to add. Anything mutating must fit the staged-write protocol
-(stage, preview, single-use commit) and land in both test batteries.
+(stage, preview, single-use commit) and include focused Go regression coverage.
 
 ## Star History
 

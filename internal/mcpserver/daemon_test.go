@@ -1,0 +1,147 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cikeyz/google-workspace-mcp/internal/services"
+	"github.com/cikeyz/google-workspace-mcp/internal/staging"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestDaemonAddressRequiresAuthOutsideLoopback(t *testing.T) {
+	for _, test := range []struct {
+		address string
+		require bool
+	}{
+		{address: "127.0.0.1:8765", require: false},
+		{address: "localhost:8765", require: false},
+		{address: "[::1]:8765", require: false},
+		{address: ":8765", require: true},
+		{address: "0.0.0.0:8765", require: true},
+		{address: "10.0.0.4:8765", require: true},
+	} {
+		if got := daemonAddressRequiresAuth(test.address); got != test.require {
+			t.Errorf("daemonAddressRequiresAuth(%q) = %v, want %v", test.address, got, test.require)
+		}
+	}
+}
+
+func TestDaemonAuthHandler(t *testing.T) {
+	handler := daemonAuthHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), "secret-token")
+	for _, test := range []struct {
+		name   string
+		header string
+		status int
+	}{
+		{name: "missing", status: http.StatusUnauthorized},
+		{name: "wrong", header: "Bearer wrong", status: http.StatusUnauthorized},
+		{name: "valid", header: "Bearer secret-token", status: http.StatusNoContent},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", nil)
+			if test.header != "" {
+				request.Header.Set("Authorization", test.header)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != test.status {
+				t.Fatalf("status = %d, want %d", response.Code, test.status)
+			}
+		})
+	}
+}
+
+func TestStreamableHTTPHandlerAdvertisesTools(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	server := NewWithManagerAndDispatcher(staging.New(staging.DefaultTTL, staging.DefaultCapacity), services.New(nil), nil)
+	httpServer := httptest.NewServer(server.HTTPHandler())
+	defer httpServer.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "streamable-test", Version: "0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: httpServer.URL + "/mcp"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools.Tools) == 0 {
+		t.Fatal("streamable HTTP server advertised no tools")
+	}
+}
+
+func TestStdioShimUsesNegotiatedVersionInsteadOfForcingLatest(t *testing.T) {
+	var headers []string
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers = append(headers, r.Header.Get("MCP-Protocol-Version"))
+		var message map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+			t.Fatal(err)
+		}
+		result := map[string]any{"jsonrpc": "2.0", "id": message["id"], "result": map[string]any{"protocolVersion": "2025-11-25"}}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(result)
+	}))
+	defer httpServer.Close()
+
+	input := strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n" +
+		"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n")
+	var output bytes.Buffer
+	if err := RunStdioShim(context.Background(), httpServer.URL, input, &output); err != nil {
+		t.Fatal(err)
+	}
+	if len(headers) != 2 || headers[0] != "2025-11-25" || headers[1] != "2025-11-25" {
+		t.Fatalf("protocol headers = %#v", headers)
+	}
+	lines := 0
+	for _, line := range strings.Split(output.String(), "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines++
+		}
+	}
+	if lines != 2 {
+		t.Fatalf("shim output = %q", output.String())
+	}
+}
+
+func TestShimProtocolVersionDoesNotInventOne(t *testing.T) {
+	if got := shimProtocolVersion([]byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`), ""); got != "" {
+		t.Fatalf("version = %q, want empty", got)
+	}
+	if got := shimProtocolVersion([]byte(`{"jsonrpc":"2.0","method":"tools/list"}`), "2025-11-25"); got != "2025-11-25" {
+		t.Fatalf("version = %q, want negotiated version", got)
+	}
+}
+
+func TestShimMirrorsLatestStandardHeaders(t *testing.T) {
+	var method, name string
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method = r.Header.Get("Mcp-Method")
+		name = r.Header.Get("Mcp-Name")
+		var message map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&message); err != nil {
+			t.Fatal(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": message["id"], "result": map[string]any{}})
+	}))
+	defer httpServer.Close()
+	input := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"},"name":"echo","arguments":{}}}` + "\n")
+	var output bytes.Buffer
+	if err := RunStdioShim(context.Background(), httpServer.URL, input, &output); err != nil {
+		t.Fatal(err)
+	}
+	if method != "tools/call" || name != "echo" {
+		t.Fatalf("standard headers = method %q name %q", method, name)
+	}
+}

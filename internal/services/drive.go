@@ -1,0 +1,183 @@
+package services
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"unicode/utf8"
+)
+
+func (d *Dispatcher) driveSearch(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{"supportsAllDrives": {"true"}, "includeItemsFromAllDrives": {"true"}, "orderBy": {"modifiedTime desc"}}
+	queryString(query, "q", stringArg(args, "query", ""))
+	queryInt(query, "pageSize", intArg(args, "max_results", 10))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	if boolArg(args, "full", false) {
+		query.Set("fields", "nextPageToken,files(*)")
+	} else {
+		query.Set("fields", "nextPageToken,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)")
+	}
+	queryString(query, "corpora", stringArg(args, "corpora", ""))
+	queryString(query, "driveId", stringArg(args, "drive_id", ""))
+	if stringArg(args, "drive_id", "") != "" {
+		query.Set("corpora", "drive")
+	}
+	return d.get(ctx, "/drive/v3/files", query)
+}
+
+func (d *Dispatcher) driveGet(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "file_id")
+	if err != nil {
+		return nil, err
+	}
+	query := url.Values{"supportsAllDrives": {"true"}}
+	if boolArg(args, "full", false) {
+		query.Set("fields", "*")
+	} else {
+		query.Set("fields", "id,name,mimeType,modifiedTime,size,webViewLink,parents,owners,permissions,trashed,md5Checksum,version")
+	}
+	return d.get(ctx, "/drive/v3/files/"+id, query)
+}
+
+func (d *Dispatcher) drivePermissions(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "file_id")
+	if err != nil {
+		return nil, err
+	}
+	return d.get(ctx, "/drive/v3/files/"+id+"/permissions", url.Values{"supportsAllDrives": {"true"}, "fields": {"nextPageToken,permissions(*)"}})
+}
+
+func (d *Dispatcher) driveAbout(ctx context.Context, _ map[string]any) (any, error) {
+	return d.get(ctx, "/drive/v3/about", url.Values{"fields": {"user,storageQuota,importFormats,exportFormats,canCreateDrives"}})
+}
+
+func (d *Dispatcher) driveSharedDrives(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{"supportsAllDrives": {"true"}, "fields": {"nextPageToken,drives(id,name,createdTime,hidden)"}}
+	if boolArg(args, "full", false) {
+		query.Set("fields", "nextPageToken,drives(*)")
+	}
+	queryInt(query, "pageSize", intArg(args, "max_results", 100))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.get(ctx, "/drive/v3/drives", query)
+}
+
+func (d *Dispatcher) driveChangesStart(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{"supportsAllDrives": {"true"}, "fields": {"startPageToken"}}
+	queryString(query, "driveId", stringArg(args, "drive_id", ""))
+	return d.get(ctx, "/drive/v3/changes/startPageToken", query)
+}
+
+func (d *Dispatcher) driveChanges(ctx context.Context, args map[string]any) (any, error) {
+	pageToken := stringArg(args, "page_token", "")
+	if pageToken == "" {
+		return nil, fmt.Errorf("page_token is required")
+	}
+	fields := "nextPageToken,newStartPageToken,changes(fileId,removed,time,changeType,driveId,file(id,name,mimeType,trashed,modifiedTime,parents))"
+	if boolArg(args, "full", false) {
+		fields = "nextPageToken,newStartPageToken,changes(*)"
+	}
+	query := url.Values{"pageToken": {pageToken}, "supportsAllDrives": {"true"}, "includeItemsFromAllDrives": {"true"}, "includeRemoved": {boolString(args, "include_removed", true)}, "fields": {fields}}
+	queryInt(query, "pageSize", intArg(args, "max_results", 100))
+	queryString(query, "driveId", stringArg(args, "drive_id", ""))
+	return d.get(ctx, "/drive/v3/changes", query)
+}
+
+func (d *Dispatcher) driveRevisions(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "file_id")
+	if err != nil {
+		return nil, err
+	}
+	fields := "nextPageToken,revisions(id,mimeType,modifiedTime,size,keepForever)"
+	if boolArg(args, "full", false) {
+		fields = "nextPageToken,revisions(*)"
+	}
+	query := url.Values{"fields": {fields}}
+	queryInt(query, "pageSize", intArg(args, "max_results", 100))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.get(ctx, "/drive/v3/files/"+id+"/revisions", query)
+}
+
+func (d *Dispatcher) driveComments(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "file_id")
+	if err != nil {
+		return nil, err
+	}
+	fields := "nextPageToken,comments(id,content,createdTime,modifiedTime,resolved,deleted,author(displayName,emailAddress,me),replies(id,content,createdTime,action))"
+	if boolArg(args, "full", false) {
+		fields = "nextPageToken,comments(*)"
+	}
+	query := url.Values{"fields": {fields}, "includeDeleted": {boolString(args, "include_deleted", false)}}
+	queryInt(query, "pageSize", intArg(args, "max_results", 100))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.get(ctx, "/drive/v3/files/"+id+"/comments", query)
+}
+
+func (d *Dispatcher) driveFileLabels(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "file_id")
+	if err != nil {
+		return nil, err
+	}
+	query := url.Values{}
+	queryInt(query, "maxResults", intArg(args, "max_results", 100))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.get(ctx, "/drive/v3/files/"+id+"/listLabels", query)
+}
+
+func (d *Dispatcher) driveRecent(ctx context.Context, args map[string]any) (any, error) {
+	query := url.Values{"q": {"trashed = false"}, "orderBy": {"viewedByMeTime desc, modifiedTime desc"}, "fields": {"nextPageToken,files(id,name,mimeType,modifiedTime,size,webViewLink,parents,trashed)"}}
+	queryInt(query, "pageSize", intArg(args, "max_results", 10))
+	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	return d.get(ctx, "/drive/v3/files", query)
+}
+
+func (d *Dispatcher) driveReadContent(ctx context.Context, args map[string]any) (any, error) {
+	id, err := escapedID(args, "file_id")
+	if err != nil {
+		return nil, err
+	}
+	response, err := d.API.DoStream(ctx, http.MethodGet, "/drive/v3/files/"+id, url.Values{"alt": {"media"}})
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	maxChars := intArg(args, "max_chars", 30000)
+	if maxChars <= 0 {
+		maxChars = 30000
+	}
+	start := intArg(args, "start_char", 0)
+	data, err := io.ReadAll(io.LimitReader(response.Body, int64((start+maxChars)*4)))
+	if err != nil {
+		return nil, err
+	}
+	text := string(data)
+	if !utf8.ValidString(text) {
+		text = string([]rune(text))
+	}
+	characters := []rune(text)
+	if start > len(characters) {
+		start = len(characters)
+	}
+	end := start + maxChars
+	if end > len(characters) {
+		end = len(characters)
+	}
+	return map[string]any{"file_id": args["file_id"], "content": string(characters[start:end]), "truncated": end < len(characters)}, nil
+}
+
+func (d *Dispatcher) downloadDrive(ctx context.Context, args map[string]any) (*http.Response, error) {
+	id, err := escapedID(args, "file_id")
+	if err != nil {
+		return nil, err
+	}
+	return d.API.DoStream(ctx, http.MethodGet, "/drive/v3/files/"+id, url.Values{"alt": {"media"}})
+}
+
+func requiredDriveID(args map[string]any) (string, error) {
+	id := stringArg(args, "file_id", "")
+	if id == "" {
+		return "", fmt.Errorf("file_id is required")
+	}
+	return id, nil
+}

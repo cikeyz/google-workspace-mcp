@@ -1,0 +1,288 @@
+package services
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+
+	"github.com/cikeyz/google-workspace-mcp/internal/hosted"
+	"github.com/cikeyz/google-workspace-mcp/internal/registry"
+)
+
+// HostedRouter maps canonical legacy tool names to Google's hosted MCP
+// products. It never decides whether a failed request may fall back. That
+// decision stays in Dispatcher, where the local REST handler is available.
+type HostedRouter struct {
+	clients     map[string]*hosted.Client
+	descriptors map[string]registry.LegacyTool
+	schemas     map[string]map[string]map[string]any
+	policy      HostedPolicy
+}
+
+type HostedPolicy struct {
+	MaxRetries             int
+	AllowQuotaRESTFallback bool
+}
+
+// NewHostedRouter builds clients from the checked-in product endpoints. The
+// self endpoint is preferred for user-level access unless the operator selects
+// the full v1 endpoint with GOOGLE_WORKSPACE_MCP_HOSTED_MODE=v1.
+func NewHostedRouter(httpClient *http.Client, manifest *registry.Manifest) *HostedRouter {
+	if manifest == nil {
+		manifest, _ = registry.Load()
+	}
+	router := &HostedRouter{
+		clients:     make(map[string]*hosted.Client),
+		descriptors: make(map[string]registry.LegacyTool),
+		schemas:     make(map[string]map[string]map[string]any),
+		policy: HostedPolicy{
+			MaxRetries:             2,
+			AllowQuotaRESTFallback: strings.EqualFold(os.Getenv("GOOGLE_WORKSPACE_MCP_QUOTA_REST_FALLBACK"), "true"),
+		},
+	}
+	if manifest == nil || strings.EqualFold(os.Getenv("GOOGLE_WORKSPACE_MCP_HOSTED_DISABLE"), "true") {
+		return router
+	}
+	for _, descriptor := range manifest.LegacyTools {
+		router.descriptors[descriptor.Name] = descriptor
+	}
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("GOOGLE_WORKSPACE_MCP_HOSTED_MODE")))
+	for _, product := range manifest.HostedBoundary.GAProducts {
+		if product.V1Endpoint != "" {
+			router.clients[product.Product+"/mcp/v1"] = hosted.NewClient(product.V1Endpoint, hosted.WithHTTPClient(httpClient))
+		}
+		if mode != "v1" && product.V1SelfEndpoint != nil && *product.V1SelfEndpoint != "" {
+			router.clients[product.Product+"/mcp/v1self"] = hosted.NewClient(*product.V1SelfEndpoint, hosted.WithHTTPClient(httpClient))
+		}
+	}
+	return router
+}
+
+// DiscoverSchemas refreshes the hosted tools/list cache. Static manifest
+// schemas remain authoritative when a product is unavailable or returns an
+// invalid descriptor. The cache is keyed by product endpoint and upstream
+// tool, so /mcp/v1 and /mcp/v1self can evolve independently.
+func (r *HostedRouter) DiscoverSchemas(ctx context.Context) error {
+	if r == nil {
+		return nil
+	}
+	var firstErr error
+	for endpoint, client := range r.clients {
+		tools, err := client.ListTools(ctx)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		productSchemas := make(map[string]map[string]any, len(tools))
+		for _, tool := range tools {
+			if strings.TrimSpace(tool.Name) == "" || len(tool.InputSchema) == 0 {
+				continue
+			}
+			productSchemas[tool.Name] = cloneSchema(tool.InputSchema)
+		}
+		if len(productSchemas) > 0 {
+			r.schemas[endpoint] = productSchemas
+		}
+	}
+	return firstErr
+}
+
+// Schema returns a discovered schema for a canonical legacy tool when one of
+// its hosted equivalents has published a compatible descriptor.
+func (r *HostedRouter) Schema(name string) (map[string]any, bool) {
+	if r == nil {
+		return nil, false
+	}
+	descriptor, ok := r.descriptors[name]
+	if !ok {
+		return nil, false
+	}
+	for _, equivalent := range descriptor.Routing.HostedEquivalents {
+		for _, endpoint := range equivalent.Endpoints {
+			if schemas, ok := r.schemas[equivalent.Product+endpoint]; ok {
+				if schema, ok := schemas[equivalent.Tool]; ok {
+					return cloneSchema(schema), true
+				}
+			}
+		}
+	}
+	return nil, false
+}
+
+// HostedSchema returns a discovered schema for a hosted-only capability.
+func (r *HostedRouter) HostedSchema(capability registry.UniqueHostedCapability) (map[string]any, bool) {
+	if r == nil {
+		return nil, false
+	}
+	for _, endpoint := range capability.Endpoints {
+		if schemas, ok := r.schemas[capability.Product+endpoint]; ok {
+			if schema, ok := schemas[capability.UpstreamTool]; ok {
+				return cloneSchema(schema), true
+			}
+		}
+	}
+	return nil, false
+}
+
+func cloneSchema(input map[string]any) map[string]any {
+	if input == nil {
+		return nil
+	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		return nil
+	}
+	var output map[string]any
+	if err := json.Unmarshal(data, &output); err != nil {
+		return nil
+	}
+	return output
+}
+
+func (r *HostedRouter) Descriptor(name string) (registry.LegacyTool, bool) {
+	if r == nil {
+		return registry.LegacyTool{}, false
+	}
+	descriptor, ok := r.descriptors[name]
+	return descriptor, ok && len(descriptor.Routing.HostedEquivalents) > 0
+}
+
+func (r *HostedRouter) Policy() HostedPolicy {
+	if r == nil {
+		return HostedPolicy{}
+	}
+	return r.policy
+}
+
+func (r *HostedRouter) Call(ctx context.Context, descriptor registry.LegacyTool, args map[string]any) (any, bool, error) {
+	return r.call(ctx, descriptor, args, false)
+}
+
+// CallWrite invokes a hosted mutation during an already-authorized staged
+// commit. It deliberately performs no retry or local fallback. The staging
+// manager keeps the operation available when the response is ambiguous.
+func (r *HostedRouter) CallWrite(ctx context.Context, descriptor registry.LegacyTool, args map[string]any) (any, bool, error) {
+	return r.call(ctx, descriptor, args, true)
+}
+
+func (r *HostedRouter) call(ctx context.Context, descriptor registry.LegacyTool, args map[string]any, allowWrite bool) (any, bool, error) {
+	if r == nil || len(descriptor.Routing.HostedEquivalents) == 0 {
+		return nil, false, nil
+	}
+	if !allowWrite && (descriptor.Mutability == "write" || descriptor.Mutability == "local_write") {
+		return nil, true, ErrWriteRequiresStage
+	}
+	for _, equivalent := range descriptor.Routing.HostedEquivalents {
+		client, ok := r.clientFor(equivalent)
+		if !ok || client == nil {
+			continue
+		}
+		response, err := client.Call(ctx, "tools/call", map[string]any{
+			"name":      equivalent.Tool,
+			"arguments": args,
+		}, hosted.RequestMetadata{})
+		if err != nil {
+			return nil, true, err
+		}
+		var result any
+		if len(response.Result) == 0 {
+			return map[string]any{"provenance": response.Provenance}, true, nil
+		}
+		if err := json.Unmarshal(response.Result, &result); err != nil {
+			return nil, true, err
+		}
+		if failed, message := hostedCallFailed(result); failed {
+			return nil, true, fmt.Errorf("hosted MCP tool %s failed: %s", equivalent.Tool, message)
+		}
+		return attachHostedProvenance(result, response.Provenance), true, nil
+	}
+	return nil, false, nil
+}
+
+func (r *HostedRouter) CallCapability(ctx context.Context, capability registry.UniqueHostedCapability, args map[string]any) (any, bool, error) {
+	if r == nil || capability.Product == "" || capability.UpstreamTool == "" {
+		return nil, false, nil
+	}
+	equivalent := registry.HostedEquivalent{Product: capability.Product, Tool: capability.UpstreamTool, Endpoints: capability.Endpoints}
+	client, ok := r.clientFor(equivalent)
+	if !ok || client == nil {
+		return nil, false, nil
+	}
+	response, err := client.Call(ctx, "tools/call", map[string]any{
+		"name":      capability.UpstreamTool,
+		"arguments": args,
+	}, hosted.RequestMetadata{})
+	if err != nil {
+		return nil, true, err
+	}
+	var result any
+	if len(response.Result) > 0 {
+		if err := json.Unmarshal(response.Result, &result); err != nil {
+			return nil, true, err
+		}
+		if failed, message := hostedCallFailed(result); failed {
+			return nil, true, fmt.Errorf("hosted MCP tool %s failed: %s", capability.UpstreamTool, message)
+		}
+	}
+	return attachHostedProvenance(result, response.Provenance), true, nil
+}
+
+func attachHostedProvenance(result any, provenance hosted.Provenance) any {
+	object, ok := result.(map[string]any)
+	if !ok {
+		return result
+	}
+	if _, exists := object["provenance"]; !exists {
+		object["provenance"] = provenance
+	}
+	return object
+}
+
+func hostedCallFailed(result any) (bool, string) {
+	object, ok := result.(map[string]any)
+	if !ok {
+		return false, ""
+	}
+	failed, _ := object["isError"].(bool)
+	if !failed {
+		return false, ""
+	}
+	if content, ok := object["content"].([]any); ok {
+		messages := make([]string, 0, len(content))
+		for _, item := range content {
+			if entry, ok := item.(map[string]any); ok {
+				if text, ok := entry["text"].(string); ok && text != "" {
+					messages = append(messages, text)
+				}
+			}
+		}
+		if len(messages) > 0 {
+			return true, strings.Join(messages, "; ")
+		}
+	}
+	return true, "upstream returned an error result"
+}
+
+func (r *HostedRouter) clientFor(equivalent registry.HostedEquivalent) (*hosted.Client, bool) {
+	preferSelf := strings.ToLower(strings.TrimSpace(os.Getenv("GOOGLE_WORKSPACE_MCP_HOSTED_MODE"))) != "v1"
+	for _, endpoint := range equivalent.Endpoints {
+		if preferSelf && endpoint == "/mcp/v1self" {
+			if client, ok := r.clients[equivalent.Product+endpoint]; ok {
+				return client, true
+			}
+		}
+	}
+	for _, endpoint := range equivalent.Endpoints {
+		if endpoint == "/mcp/v1" {
+			if client, ok := r.clients[equivalent.Product+endpoint]; ok {
+				return client, true
+			}
+		}
+	}
+	return nil, false
+}

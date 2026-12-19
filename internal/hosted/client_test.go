@@ -1,0 +1,113 @@
+package hosted
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestCallBuildsStatelessMCPEnvelope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get(ProtocolVersionHeader); got != "2026-07-28" {
+			t.Errorf("protocol header = %q", got)
+		}
+		if got := r.Header.Get("Accept"); got != "application/json, text/event-stream" {
+			t.Errorf("accept = %q", got)
+		}
+		var request Request
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		params, ok := request.Params.(map[string]any)
+		if !ok {
+			t.Fatalf("params type = %T", request.Params)
+		}
+		if params["protocolVersion"] != DefaultProtocolVersion {
+			t.Errorf("protocolVersion = %#v", params["protocolVersion"])
+		}
+		if _, ok := params["clientInfo"].(map[string]any); !ok {
+			t.Errorf("clientInfo missing: %#v", params["clientInfo"])
+		}
+		if _, ok := params["capabilities"].(map[string]any); !ok {
+			t.Errorf("capabilities missing: %#v", params["capabilities"])
+		}
+		meta, ok := params["_meta"].(map[string]any)
+		if !ok {
+			t.Errorf("_meta missing: %#v", params["_meta"])
+		}
+		if meta["io.modelcontextprotocol/protocolVersion"] != DefaultProtocolVersion {
+			t.Errorf("_meta protocol version = %#v", meta["io.modelcontextprotocol/protocolVersion"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`))
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, WithCapabilities(Capabilities{Roots: &RootsCapability{ListChanged: true}}))
+	result, err := client.Call(context.Background(), "initialize", map[string]any{}, RequestMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Provenance.Backend != "hosted_mcp" || result.Provenance.EndpointMode != "stateless" {
+		t.Fatalf("provenance = %#v", result.Provenance)
+	}
+}
+
+func TestCallReturnsTypedRPCError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`))
+	}))
+	defer server.Close()
+	_, err := NewClient(server.URL).Call(context.Background(), "initialize", nil, RequestMetadata{})
+	var rpc *RPCError
+	if !errors.As(err, &rpc) {
+		t.Fatalf("error = %T %v", err, err)
+	}
+	if rpc.Code != -32601 {
+		t.Fatalf("code = %d", rpc.Code)
+	}
+}
+
+func TestListToolsDecodesSchemas(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request Request
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if request.Method != "tools/list" {
+			t.Fatalf("method = %q", request.Method)
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search","description":"live","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}]}}`))
+	}))
+	defer server.Close()
+	tools, err := NewClient(server.URL).ListTools(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 1 || tools[0].Name != "search" || tools[0].InputSchema["type"] != "object" {
+		t.Fatalf("tools = %#v", tools)
+	}
+}
+
+func TestCallNegotiatesWithGoSDKStreamableHandler(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "hosted-fixture", Version: "1"}, nil)
+	server.AddTool(&mcp.Tool{Name: "echo", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+	})
+	httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return server
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+	defer httpServer.Close()
+	client := NewClient(httpServer.URL)
+	result, err := client.Call(context.Background(), "tools/call", map[string]any{"name": "echo", "arguments": map[string]any{}}, RequestMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Error != nil {
+		t.Fatalf("result error = %#v", result.Error)
+	}
+}

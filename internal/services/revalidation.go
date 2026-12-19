@@ -1,0 +1,216 @@
+package services
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"sort"
+	"strings"
+)
+
+// BuildRevalidator captures the read-only state needed to reject a staged
+// write when its target changed before commit. It intentionally uses the
+// local REST handlers so hosted tool availability cannot weaken the safety
+// gate.
+func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map[string]any) (func(context.Context) error, []string, error) {
+	if d == nil || d.API == nil {
+		return nil, nil, nil
+	}
+	if strings.HasPrefix(tool, "google_drive_") {
+		if path := stringArg(args, "local_path", ""); path != "" && (tool == "google_drive_upload" || tool == "google_drive_replace_content") {
+			snapshot, err := snapshotLocalFile(path)
+			if err != nil {
+				return nil, nil, err
+			}
+			parentID := stringArg(args, "parent_folder_id", "")
+			var parentSnapshot *resourceSnapshot
+			if parentID != "" {
+				captured, captureErr := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": parentID, "full": false})
+				if captureErr != nil {
+					return nil, nil, fmt.Errorf("capture Drive destination state: %w", captureErr)
+				}
+				parentSnapshot = &captured
+			}
+			checks := []string{"local file size, modified time, and SHA-256 unchanged"}
+			if parentSnapshot != nil {
+				checks = append(checks, "Drive destination folder unchanged")
+			}
+			return func(revalidateCtx context.Context) error {
+				if err := snapshot.verify(path); err != nil {
+					return err
+				}
+				if parentSnapshot != nil {
+					return d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": parentID, "full": false}, *parentSnapshot)
+				}
+				return nil
+			}, checks, nil
+		}
+		fileID := stringArg(args, "file_id", "")
+		if fileID != "" {
+			snapshot, err := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
+			if err != nil {
+				return nil, nil, fmt.Errorf("capture Drive state: %w", err)
+			}
+			return func(revalidateCtx context.Context) error {
+				return d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, snapshot)
+			}, []string{"Drive file version, modified time, parents, and MIME type unchanged"}, nil
+		}
+		if parent := stringArg(args, "parent_folder_id", ""); parent != "" {
+			snapshot, err := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": parent, "full": false})
+			if err != nil {
+				return nil, nil, fmt.Errorf("capture Drive parent state: %w", err)
+			}
+			return func(revalidateCtx context.Context) error {
+				return d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": parent, "full": false}, snapshot)
+			}, []string{"Drive destination folder unchanged"}, nil
+		}
+	}
+
+	getter, getterArgs, fields := revalidationGetter(tool, args)
+	if getter == "" {
+		return nil, nil, nil
+	}
+	snapshot, err := d.captureSnapshot(ctx, getter, getterArgs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("capture %s state: %w", getter, err)
+	}
+	return func(revalidateCtx context.Context) error {
+		return d.verifySnapshot(revalidateCtx, getter, getterArgs, snapshot)
+	}, fields, nil
+}
+
+func revalidationGetter(tool string, args map[string]any) (string, map[string]any, []string) {
+	switch {
+	case (tool == "google_sheets_update" || tool == "google_sheets_append") && stringArg(args, "spreadsheet_id", "") != "":
+		return "google_sheets_read", map[string]any{"spreadsheet_id": args["spreadsheet_id"], "range_": args["range_"]}, []string{"Spreadsheet range values unchanged"}
+	case tool == "google_sheets_insert_dimension" && stringArg(args, "spreadsheet_id", "") != "":
+		return "google_sheets_metadata", map[string]any{"spreadsheet_id": args["spreadsheet_id"]}, []string{"Spreadsheet metadata unchanged"}
+	case tool == "google_slides_update" && stringArg(args, "presentation_id", "") != "":
+		return "google_slides_get", map[string]any{"presentation_id": args["presentation_id"]}, []string{"Presentation unchanged"}
+	case tool == "google_chat_send" && stringArg(args, "space_name", "") != "":
+		return "google_chat_messages", map[string]any{"space_name": args["space_name"], "max_results": 100}, []string{"Chat message history unchanged"}
+	case tool == "google_drive_share" && stringArg(args, "file_id", "") != "":
+		return "google_drive_permissions", map[string]any{"file_id": args["file_id"]}, []string{"Drive permissions unchanged"}
+	case strings.HasPrefix(tool, "google_calendar_") && stringArg(args, "event_id", "") != "":
+		return "google_calendar_get", map[string]any{"calendar_id": stringArg(args, "calendar_id", "primary"), "event_id": args["event_id"]}, []string{"Calendar event etag and update time unchanged"}
+	case strings.HasPrefix(tool, "google_tasks_") && stringArg(args, "task_id", "") != "":
+		return "google_tasks_get", map[string]any{"tasklist_id": args["tasklist_id"], "task_id": args["task_id"]}, []string{"Task etag and update time unchanged"}
+	case strings.HasPrefix(tool, "google_gmail_") && stringArg(args, "message_id", "") != "":
+		return "google_gmail_get", map[string]any{"message_id": args["message_id"]}, []string{"Gmail message history and labels unchanged"}
+	case strings.HasPrefix(tool, "google_docs_") && stringArg(args, "document_id", "") != "":
+		return "google_docs_read", map[string]any{"document_id": args["document_id"]}, []string{"Google Docs revision unchanged"}
+	default:
+		return "", nil, nil
+	}
+}
+
+type resourceSnapshot struct {
+	ID         string
+	Version    string
+	Modified   string
+	Updated    string
+	ETag       string
+	HistoryID  string
+	RevisionID string
+	MIMEType   string
+	Parents    []string
+	LabelIDs   []string
+}
+
+func (d *Dispatcher) captureSnapshot(ctx context.Context, getter string, args map[string]any) (resourceSnapshot, error) {
+	value, err := d.callLocal(ctx, getter, args)
+	if err != nil {
+		return resourceSnapshot{}, err
+	}
+	object, ok := value.(map[string]any)
+	if !ok {
+		return resourceSnapshot{}, errors.New("read returned a non-object resource")
+	}
+	return snapshotFrom(object), nil
+}
+
+func (d *Dispatcher) verifySnapshot(ctx context.Context, getter string, args map[string]any, expected resourceSnapshot) error {
+	actual, err := d.captureSnapshot(ctx, getter, args)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(expected, actual) {
+		return errors.New("target changed since staging; inspect it and stage the write again")
+	}
+	return nil
+}
+
+func snapshotFrom(object map[string]any) resourceSnapshot {
+	return resourceSnapshot{
+		ID:         stringArg(object, "id", stringArg(object, "resourceName", "")),
+		Version:    stringValue(object["version"]),
+		Modified:   stringArg(object, "modifiedTime", ""),
+		Updated:    stringArg(object, "updated", ""),
+		ETag:       stringArg(object, "etag", ""),
+		HistoryID:  stringArg(object, "historyId", ""),
+		RevisionID: stringArg(object, "revisionId", ""),
+		MIMEType:   stringArg(object, "mimeType", ""),
+		Parents:    stringSlice(object["parents"]),
+		LabelIDs:   stringSlice(object["labelIds"]),
+	}
+}
+
+func stringValue(value any) string {
+	if value == nil {
+		return ""
+	}
+	return fmt.Sprint(value)
+}
+
+func stringSlice(value any) []string {
+	var result []string
+	switch values := value.(type) {
+	case []any:
+		for _, item := range values {
+			result = append(result, stringValue(item))
+		}
+	case []string:
+		result = append(result, values...)
+	}
+	sort.Strings(result)
+	return result
+}
+
+type localFileSnapshot struct {
+	Size    int64
+	ModTime int64
+	SHA256  string
+}
+
+func snapshotLocalFile(path string) (localFileSnapshot, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return localFileSnapshot{}, err
+	}
+	defer file.Close()
+	stat, err := file.Stat()
+	if err != nil {
+		return localFileSnapshot{}, err
+	}
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return localFileSnapshot{}, err
+	}
+	return localFileSnapshot{Size: stat.Size(), ModTime: stat.ModTime().UnixNano(), SHA256: hex.EncodeToString(digest.Sum(nil))}, nil
+}
+
+func (snapshot localFileSnapshot) verify(path string) error {
+	actual, err := snapshotLocalFile(path)
+	if err != nil {
+		return err
+	}
+	if snapshot != actual {
+		return errors.New("local file changed since staging; stage the write again")
+	}
+	return nil
+}

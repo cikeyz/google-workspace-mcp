@@ -1,0 +1,245 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/cikeyz/google-workspace-mcp/internal/auth"
+	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
+	"github.com/cikeyz/google-workspace-mcp/internal/services"
+	"github.com/cikeyz/google-workspace-mcp/internal/staging"
+	"github.com/cikeyz/google-workspace-mcp/internal/state"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const Version = "0.1.0"
+
+type Server struct {
+	MCP        *mcp.Server
+	Staged     *staging.Manager
+	Dispatcher *services.Dispatcher
+	AuthError  string
+	AuthCheck  func(context.Context) error
+}
+
+func New() *Server {
+	dispatcher, authErr, authCheck := defaultDispatcher()
+	paths := state.Resolve(os.Args[0])
+	server := NewWithManagerAndDispatcher(staging.NewWithAudit(staging.DefaultTTL, staging.DefaultCapacity, paths.AuditLog), dispatcher, authErr)
+	server.AuthCheck = authCheck
+	return server
+}
+
+func NewWithManager(manager *staging.Manager) *Server {
+	dispatcher, authErr, authCheck := defaultDispatcher()
+	server := NewWithManagerAndDispatcher(manager, dispatcher, authErr)
+	server.AuthCheck = authCheck
+	return server
+}
+
+func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.Dispatcher, authErr error) *Server {
+	if manager == nil {
+		manager = staging.New(staging.DefaultTTL, staging.DefaultCapacity)
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	mcpServer := mcp.NewServer(
+		&mcp.Implementation{Name: "google-workspace", Version: Version},
+		&mcp.ServerOptions{
+			Instructions: "Google Workspace staged writes. Reads may run immediately. Mutations are staged for review and commit.",
+			Logger:       logger,
+		},
+	)
+	server := &Server{MCP: mcpServer, Staged: manager, Dispatcher: dispatcher}
+	if authErr != nil {
+		server.AuthError = authErr.Error()
+	}
+	addStagingTools(server)
+	addPrompts(mcpServer)
+	if err := addManifestTools(server, dispatcher); err != nil {
+		logger.Error("registering compatibility manifest", "error", err)
+	}
+	if err := addHostedOnlyTools(server, dispatcher); err != nil {
+		logger.Error("registering hosted-only tools", "error", err)
+	}
+	return server
+}
+
+func defaultDispatcher() (*services.Dispatcher, error, func(context.Context) error) {
+	paths := state.Resolve(os.Args[0])
+	source, err := auth.LoadTokenSource(context.Background(), paths)
+	if err != nil {
+		return nil, err, nil
+	}
+	httpClient := auth.HTTPClient(context.Background(), source)
+	client := googleapi.New(httpClient)
+	client.UserAgent = "google-workspace-mcp-go/" + Version
+	hostedRouter := services.NewHostedRouter(httpClient, nil)
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY")), "true") {
+		discoveryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = hostedRouter.DiscoverSchemas(discoveryCtx)
+		cancel()
+	}
+	return services.NewWithHosted(client, hostedRouter), nil, func(ctx context.Context) error {
+		_, err := source.Token()
+		return err
+	}
+}
+
+type emptyInput struct{}
+
+type operationIDInput struct {
+	OperationID string `json:"operation_id" jsonschema:"the operation ID returned by a staged write"`
+}
+
+func addStagingTools(server *Server) {
+	mcp.AddTool(server.MCP, &mcp.Tool{
+		Name:        "google_write_list_staged",
+		Title:       "List Staged Writes",
+		Description: "List all staged Google Workspace writes in review order. Expired operations are removed.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPointer(false)},
+	}, func(context.Context, *mcp.CallToolRequest, emptyInput) (*mcp.CallToolResult, []staging.ListedOperation, error) {
+		return nil, server.Staged.List().Operations, nil
+	})
+
+	mcp.AddTool(server.MCP, &mcp.Tool{
+		Name:        "google_write_cancel",
+		Title:       "Cancel Staged Write",
+		Description: "Discard a staged Google Workspace write without applying anything.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
+	}, func(_ context.Context, _ *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CancelEnvelope, error) {
+		result, err := server.Staged.Cancel(input.OperationID)
+		return nil, result, err
+	})
+
+	mcp.AddTool(server.MCP, &mcp.Tool{
+		Name:        "google_write_commit",
+		Title:       "Commit Staged Write",
+		Description: "Apply one staged Google Workspace write. Unsupported operations return an explicit structured result.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false, DestructiveHint: boolPointer(true), OpenWorldHint: boolPointer(true)},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CommitEnvelope, error) {
+		result, err := server.Staged.Commit(ctx, input.OperationID)
+		if err != nil {
+			return toolError(err), result, nil
+		}
+		if result.Error != "" {
+			return toolError(errors.New(result.Error)), result, nil
+		}
+		return nil, result, err
+	})
+}
+
+func addPrompts(server *mcp.Server) {
+	server.AddPrompt(&mcp.Prompt{
+		Name:        "triage_inbox",
+		Title:       "Triage inbox",
+		Description: "Rank unread mail and propose next actions.",
+		Arguments: []*mcp.PromptArgument{
+			{Name: "time_window", Description: "A Gmail newer_than window such as 7d.", Required: true},
+			{Name: "max_items", Description: "Maximum candidate messages.", Required: false},
+		},
+	}, promptText(triageInboxPrompt))
+
+	server.AddPrompt(&mcp.Prompt{
+		Name:        "prep_meeting_brief",
+		Title:       "Prep meeting brief",
+		Description: "Build a brief for one meeting.",
+		Arguments: []*mcp.PromptArgument{
+			{Name: "event_id", Description: "A calendar event ID.", Required: false},
+			{Name: "query", Description: "A calendar search query when event_id is empty.", Required: false},
+		},
+	}, promptText(prepMeetingBriefPrompt))
+
+	server.AddPrompt(&mcp.Prompt{
+		Name:        "summarize_thread",
+		Title:       "Summarize thread",
+		Description: "Summarize a Gmail thread.",
+		Arguments: []*mcp.PromptArgument{
+			{Name: "thread_id", Description: "The Gmail thread ID.", Required: true},
+			{Name: "detail", Description: "short or full.", Required: false},
+		},
+	}, promptText(summarizeThreadPrompt))
+
+	server.AddPrompt(&mcp.Prompt{
+		Name:        "find_anything",
+		Title:       "Find anything",
+		Description: "Search Workspace surfaces and merge results.",
+		Arguments: []*mcp.PromptArgument{
+			{Name: "query", Description: "The topic to find.", Required: true},
+			{Name: "surfaces", Description: "Workspace surfaces or all.", Required: false},
+		},
+	}, promptText(findAnythingPrompt))
+}
+
+func promptText(build func(map[string]string) string) mcp.PromptHandler {
+	return func(_ context.Context, request *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		if request == nil || request.Params == nil {
+			return nil, errors.New("prompt request is required")
+		}
+		return &mcp.GetPromptResult{
+			Messages: []*mcp.PromptMessage{{
+				Role:    "user",
+				Content: &mcp.TextContent{Text: build(request.Params.Arguments)},
+			}},
+		}, nil
+	}
+}
+
+func triageInboxPrompt(args map[string]string) string {
+	window := args["time_window"]
+	maxItems := args["max_items"]
+	if maxItems == "" {
+		maxItems = "25"
+	}
+	return fmt.Sprintf(
+		"Rank the user's unread mail from the last %s into three buckets: act (needs a reply or decision), waiting (blocked on someone else), fyi (no action). Steps: 1) call google_gmail_search with query like 'is:unread newer_than:%s' and max_results=%s; 2) call google_gmail_thread_get per candidate for context; 3) for act items propose the reply inline and stage follow-ups with google_tasks_create or google_calendar_create (stage only, never commit without the user reviewing). Output: one line per mail (sender, subject, bucket, one-line why) then proposed next actions.",
+		window, window, maxItems,
+	)
+}
+
+func prepMeetingBriefPrompt(args map[string]string) string {
+	return fmt.Sprintf(
+		"Build a meeting brief. Steps: 1) get the event with google_calendar_get(event_id=%q) or find it via google_calendar_list with q=%q; 2) resolve each attendee with google_people_search_contacts; 3) pull context with google_gmail_search 'from:<attendee>' and google_drive_search on the meeting topic; 4) check conflicts with google_calendar_freebusy around the event. Output: attendees + roles, 3-5 context bullets with sources, open questions, suggested prep. Do not stage or commit anything.",
+		args["event_id"], args["query"],
+	)
+}
+
+func summarizeThreadPrompt(args map[string]string) string {
+	detail := args["detail"]
+	if detail == "" {
+		detail = "short"
+	}
+	return fmt.Sprintf(
+		"Summarize Gmail thread %s at detail level %s (short = 5 lines max, full = per-participant positions). Steps: 1) call google_gmail_thread_get for structure; 2) call google_gmail_get only for messages whose snippet is insufficient; 3) report decisions made, open questions, and who owes what to whom. Read-only: change nothing.",
+		args["thread_id"], detail,
+	)
+}
+
+func findAnythingPrompt(args map[string]string) string {
+	surfaces := args["surfaces"]
+	if surfaces == "" {
+		surfaces = "all"
+	}
+	return fmt.Sprintf(
+		"Find everything about %q (surfaces: %s). Steps: call google_universal_search with the query (restrict sources if surfaces names any), or fan out manually with google_gmail_search, google_drive_search, google_calendar_list(q=...), and google_people_search_contacts in parallel when a source needs special args. Merge by ID, rank by recency, cite which surface each hit came from. Read-only.",
+		args["query"], surfaces,
+	)
+}
+
+// Run serves one MCP session over caller-provided streams. Tests use this
+// method with an IOTransport while production uses RunStdio.
+func (s *Server) Run(ctx context.Context, reader io.ReadCloser, writer io.WriteCloser) error {
+	if reader == nil || writer == nil {
+		return errors.New("stdio reader and writer are required")
+	}
+	return s.MCP.Run(ctx, &mcp.IOTransport{Reader: reader, Writer: writer})
+}
+
+func (s *Server) RunStdio(ctx context.Context) error {
+	return s.MCP.Run(ctx, &mcp.StdioTransport{})
+}

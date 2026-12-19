@@ -16,5 +16,5 @@ labels: bug
 ## Environment
 
 - Commit/tag:
-- Python version:
+- Go version:
 - Host (opencode, Codex, Zed, other):
