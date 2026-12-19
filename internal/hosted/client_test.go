@@ -1,0 +1,67 @@
+package hosted
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestCallBuildsStatelessMCPEnvelope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get(ProtocolVersionHeader); got != "2026-07-28" {
+			t.Errorf("protocol header = %q", got)
+		}
+		if got := r.Header.Get("Accept"); got != "application/json, text/event-stream" {
+			t.Errorf("accept = %q", got)
+		}
+		var request Request
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		params, ok := request.Params.(map[string]any)
+		if !ok {
+			t.Fatalf("params type = %T", request.Params)
+		}
+		if params["protocolVersion"] != DefaultProtocolVersion {
+			t.Errorf("protocolVersion = %#v", params["protocolVersion"])
+		}
+		if _, ok := params["clientInfo"].(map[string]any); !ok {
+			t.Errorf("clientInfo missing: %#v", params["clientInfo"])
+		}
+		if _, ok := params["capabilities"].(map[string]any); !ok {
+			t.Errorf("capabilities missing: %#v", params["capabilities"])
+		}
+		if _, ok := params["_meta"].(map[string]any); !ok {
+			t.Errorf("_meta missing: %#v", params["_meta"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`))
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, WithCapabilities(Capabilities{Roots: &RootsCapability{ListChanged: true}}))
+	result, err := client.Call(context.Background(), "initialize", map[string]any{}, RequestMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Provenance.Backend != "hosted_mcp" || result.Provenance.EndpointMode != "stateless" {
+		t.Fatalf("provenance = %#v", result.Provenance)
+	}
+}
+
+func TestCallReturnsTypedRPCError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`))
+	}))
+	defer server.Close()
+	_, err := NewClient(server.URL).Call(context.Background(), "initialize", nil, RequestMetadata{})
+	var rpc *RPCError
+	if !errors.As(err, &rpc) {
+		t.Fatalf("error = %T %v", err, err)
+	}
+	if rpc.Code != -32601 {
+		t.Fatalf("code = %d", rpc.Code)
+	}
+}

@@ -1,0 +1,248 @@
+package hosted
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	JSONRPCVersion         = "2.0"
+	DefaultProtocolVersion = "2026-07-28"
+	ProtocolVersionHeader  = "MCP-Protocol-Version"
+	SessionIDHeader        = "MCP-Session-Id"
+)
+
+type ClientInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type Capabilities struct {
+	Roots        *RootsCapability `json:"roots,omitempty"`
+	Sampling     map[string]any   `json:"sampling,omitempty"`
+	Elicitation  map[string]any   `json:"elicitation,omitempty"`
+	Experimental map[string]any   `json:"experimental,omitempty"`
+}
+
+type RootsCapability struct {
+	ListChanged bool `json:"listChanged,omitempty"`
+}
+
+type RequestMetadata struct {
+	ProtocolVersion string        `json:"protocolVersion,omitempty"`
+	ClientInfo      *ClientInfo   `json:"clientInfo,omitempty"`
+	Capabilities    *Capabilities `json:"capabilities,omitempty"`
+	RequestID       string        `json:"requestId,omitempty"`
+	TraceID         string        `json:"traceId,omitempty"`
+	SessionID       string        `json:"sessionId,omitempty"`
+}
+
+type Request struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      any    `json:"id,omitempty"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
+}
+
+type ErrorObject struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+type Response struct {
+	JSONRPC    string          `json:"jsonrpc"`
+	ID         any             `json:"id,omitempty"`
+	Result     json.RawMessage `json:"result,omitempty"`
+	Error      *ErrorObject    `json:"error,omitempty"`
+	Provenance Provenance      `json:"provenance"`
+}
+
+type Provenance struct {
+	Backend        string `json:"backend"`
+	UpstreamTool   string `json:"upstream_tool,omitempty"`
+	EndpointMode   string `json:"endpoint_mode"`
+	FallbackReason string `json:"fallback_reason,omitempty"`
+}
+
+type HTTPError struct {
+	StatusCode int
+	Status     string
+	Body       string
+	RetryAfter time.Duration
+}
+
+func (e *HTTPError) Error() string                     { return fmt.Sprintf("hosted MCP HTTP %s", e.Status) }
+func (e *HTTPError) HTTPStatusCode() int               { return e.StatusCode }
+func (e *HTTPError) StatusCodeValue() int              { return e.StatusCode }
+func (e *HTTPError) RetryAfterDuration() time.Duration { return e.RetryAfter }
+
+type RPCError struct{ ErrorObject }
+
+func (e *RPCError) Error() string { return fmt.Sprintf("hosted MCP RPC %d: %s", e.Code, e.Message) }
+
+type TransportError struct{ Err error }
+
+func (e *TransportError) Error() string { return "hosted MCP transport: " + e.Err.Error() }
+func (e *TransportError) Unwrap() error { return e.Err }
+
+type ElicitationError struct{ Err error }
+
+func (e *ElicitationError) Error() string { return "hosted MCP elicitation: " + e.Err.Error() }
+func (e *ElicitationError) Unwrap() error { return e.Err }
+
+type Client struct {
+	Endpoint        string
+	HTTPClient      *http.Client
+	ProtocolVersion string
+	ClientInfo      ClientInfo
+	Capabilities    Capabilities
+	SessionID       string
+	nextID          uint64
+	mu              sync.Mutex
+}
+
+type Option func(*Client)
+
+func WithProtocolVersion(v string) Option {
+	return func(c *Client) {
+		if strings.TrimSpace(v) != "" {
+			c.ProtocolVersion = v
+		}
+	}
+}
+func WithClientInfo(info ClientInfo) Option { return func(c *Client) { c.ClientInfo = info } }
+func WithCapabilities(capabilities Capabilities) Option {
+	return func(c *Client) { c.Capabilities = capabilities }
+}
+func WithSessionID(id string) Option { return func(c *Client) { c.SessionID = id } }
+func WithHTTPClient(hc *http.Client) Option {
+	return func(c *Client) {
+		if hc != nil {
+			c.HTTPClient = hc
+		}
+	}
+}
+
+func NewClient(endpoint string, options ...Option) *Client {
+	c := &Client{Endpoint: endpoint, HTTPClient: http.DefaultClient, ProtocolVersion: DefaultProtocolVersion, ClientInfo: ClientInfo{Name: "google-workspace-mcp", Version: "0.1.0"}}
+	for _, option := range options {
+		option(c)
+	}
+	return c
+}
+
+func (c *Client) Call(ctx context.Context, method string, params any, metadata RequestMetadata) (Response, error) {
+	if c == nil || strings.TrimSpace(c.Endpoint) == "" {
+		return Response{}, errors.New("hosted MCP endpoint is required")
+	}
+	if strings.TrimSpace(method) == "" {
+		return Response{}, errors.New("hosted MCP method is required")
+	}
+	if metadata.ProtocolVersion == "" {
+		metadata.ProtocolVersion = c.ProtocolVersion
+	}
+	if metadata.ClientInfo == nil {
+		metadata.ClientInfo = &c.ClientInfo
+	}
+	if metadata.Capabilities == nil {
+		metadata.Capabilities = &c.Capabilities
+	}
+	if metadata.SessionID == "" {
+		metadata.SessionID = c.SessionID
+	}
+	requestParams := withMetadata(method, params, metadata)
+	c.mu.Lock()
+	c.nextID++
+	id := c.nextID
+	c.mu.Unlock()
+	payload, err := json.Marshal(Request{JSONRPC: JSONRPCVersion, ID: id, Method: method, Params: requestParams})
+	if err != nil {
+		return Response{}, fmt.Errorf("marshal hosted MCP request: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, strings.NewReader(string(payload)))
+	if err != nil {
+		return Response{}, &TransportError{Err: err}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set(ProtocolVersionHeader, metadata.ProtocolVersion)
+	if metadata.SessionID != "" {
+		req.Header.Set(SessionIDHeader, metadata.SessionID)
+	}
+	if metadata.RequestID != "" {
+		req.Header.Set("X-Request-Id", metadata.RequestID)
+	}
+	response, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return Response{}, &TransportError{Err: err}
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	if err != nil {
+		return Response{}, &TransportError{Err: err}
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return Response{}, &HTTPError{StatusCode: response.StatusCode, Status: response.Status, Body: strings.TrimSpace(string(body)), RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
+	}
+	body = decodeSSE(body)
+	var result Response
+	if err := json.Unmarshal(body, &result); err != nil {
+		return Response{}, &TransportError{Err: fmt.Errorf("decode hosted MCP response: %w", err)}
+	}
+	result.Provenance = Provenance{Backend: "hosted_mcp", UpstreamTool: method, EndpointMode: "stateless"}
+	if result.Error != nil {
+		return result, &RPCError{ErrorObject: *result.Error}
+	}
+	return result, nil
+}
+
+func withMetadata(method string, params any, metadata RequestMetadata) any {
+	object, ok := params.(map[string]any)
+	if !ok || object == nil {
+		object = map[string]any{}
+	}
+	if method == "initialize" {
+		object["protocolVersion"] = metadata.ProtocolVersion
+		object["clientInfo"] = metadata.ClientInfo
+		object["capabilities"] = metadata.Capabilities
+	}
+	object["_meta"] = metadata
+	return object
+}
+
+func parseRetryAfter(value string) time.Duration {
+	if value == "" {
+		return 0
+	}
+	if seconds, err := time.ParseDuration(strings.TrimSpace(value) + "s"); err == nil {
+		return seconds
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		if d := time.Until(at); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+func decodeSSE(body []byte) []byte {
+	text := string(body)
+	if !strings.Contains(text, "data:") {
+		return body
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "data:") {
+			return []byte(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		}
+	}
+	return body
+}
