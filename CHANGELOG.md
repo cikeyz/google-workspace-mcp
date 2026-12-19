@@ -34,8 +34,9 @@
 - Pinned the supported toolchain to Go 1.27.5, which includes fixes for the
   standard-library vulnerabilities reported against Go 1.27.0.
 - Added race-detector and `govulncheck` checks to the release validation record.
-- Documented the authenticated hosted MCP read-only canary as operator-run
-  evidence. The checked-in manifest remains conservative about live verification.
+- Kept hosted MCP canary status conservative. No authenticated live hosted canary
+  is asserted by repository validation, and the checked-in manifest remains
+  `documented_only` until a reproducible canary record exists.
 - Expanded the user-level OAuth scope set for Gmail settings, Chat spaces, and
   Chat memberships so the complete registered tool surface can be authorized.
 

@@ -8,7 +8,7 @@ review.
 
 | Version | Development date | Milestone | Source | Artifacts |
 |---|---|---|---|---|
-| [v3.0.1](releases/v3.0.1.md) | 2026-12-19 | Go 1.27.5 security baseline, hosted MCP canary evidence, and post-port hardening | prepared on `fix/opus-hardening` | To be published after the `v3.0.1` tag |
+| [v3.0.1](releases/v3.0.1.md) | 2026-12-19 | Go 1.27.5 security baseline, hosted routing, and post-port hardening | prepared on `fix/opus-hardening` | To be published after the `v3.0.1` tag and authenticated hosted canary |
 | [v3.0.0](releases/v3.0.0.md) | 2026-12-19 | Native Go runtime, dual local transports, hosted MCP routing, and local REST fallback | `v3.0.0` (`f17e80f`) | Windows, Linux, and macOS archives with SHA-256 files (published 2026-12-19) |
 
 ## Version sources
