@@ -23,7 +23,23 @@ import (
 // Apply performs one concrete remote mutation. Callers must reach it through
 // staging.Manager.Commit. Dispatcher.Call intentionally rejects direct writes.
 func (d *Dispatcher) Apply(ctx context.Context, name string, args map[string]any) (any, error) {
-	if d == nil || d.API == nil {
+	if d == nil {
+		return nil, ErrUnavailable
+	}
+	if d.Hosted != nil {
+		if descriptor, ok := d.Hosted.Descriptor(name); ok && descriptor.Mutability == "write" && descriptor.Routing.PreferredBackend == "hosted_mcp" && descriptor.Routing.OverlapStatus == "exact_overlap" {
+			if hostedArgs, supported := hostedMutationArgs(name, args); supported {
+				result, attempted, err := d.Hosted.CallWrite(ctx, descriptor, hostedArgs)
+				if attempted {
+					if err != nil {
+						return nil, fmt.Errorf("hosted MCP %s write: %w", name, err)
+					}
+					return result, nil
+				}
+			}
+		}
+	}
+	if d.API == nil {
 		return nil, ErrUnavailable
 	}
 	switch name {
@@ -106,6 +122,127 @@ func (d *Dispatcher) Apply(ctx context.Context, name string, args map[string]any
 	default:
 		return nil, fmt.Errorf("write tool %q is not implemented", name)
 	}
+}
+
+// hostedMutationArgs translates safely mappable legacy arguments into the
+// camelCase contracts used by the hosted Google Workspace MCP servers. A false
+// result keeps the operation on the local REST path when the hosted shape
+// cannot preserve the legacy semantics.
+func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool) {
+	result := map[string]any{}
+	copyArg := func(hostedName, legacyName string) {
+		if value, ok := args[legacyName]; ok && value != nil {
+			result[hostedName] = value
+		}
+	}
+	copyCSV := func(hostedName, legacyName string) {
+		if value := strings.TrimSpace(stringArg(args, legacyName, "")); value != "" {
+			result[hostedName] = splitCSV(value)
+		}
+	}
+	switch name {
+	case "google_sheets_append", "google_sheets_update":
+		if strings.TrimSpace(stringArg(args, "major_dimension", "ROWS")) != "ROWS" || boolArg(args, "allow_formulas", false) || (name == "google_sheets_append" && strings.TrimSpace(stringArg(args, "insert_data_option", "INSERT_ROWS")) != "INSERT_ROWS") {
+			return nil, false
+		}
+		copyArg("spreadsheetId", "spreadsheet_id")
+		copyArg("range", "range_")
+		copyArg("values", "values")
+	case "google_sheets_insert_dimension":
+		for _, field := range []string{"spreadsheet_id", "sheet_id", "dimension", "start_index", "end_index", "inherit_from_before"} {
+			copyArg(camelCase(field), field)
+		}
+	case "google_drive_comment_reply":
+		copyArg("fileId", "file_id")
+		copyArg("commentId", "comment_id")
+		copyArg("replyContent", "content")
+	case "google_gmail_send":
+		copyCSV("to", "to")
+		copyCSV("cc", "cc")
+		copyCSV("bcc", "bcc")
+		copyArg("subject", "subject")
+		copyArg("body", "body")
+	case "google_calendar_create":
+		copyArg("calendarId", "calendar_id")
+		copyArg("summary", "summary")
+		copyArg("startTime", "start")
+		copyArg("endTime", "end")
+		copyArg("description", "description")
+		copyArg("location", "location")
+		copyCSV("attendeeEmails", "attendees")
+	case "google_calendar_delete":
+		copyArg("calendarId", "calendar_id")
+		copyArg("eventId", "event_id")
+	case "google_calendar_patch":
+		if strings.TrimSpace(stringArg(args, "attendees", "__unchanged__")) != "__unchanged__" {
+			return nil, false
+		}
+		copyArg("calendarId", "calendar_id")
+		copyArg("eventId", "event_id")
+		for _, field := range []string{"summary", "description", "location", "visibility"} {
+			if value := strings.TrimSpace(stringArg(args, field, "")); value != "" {
+				result[field] = value
+			}
+		}
+		copyArg("startTime", "start")
+		copyArg("endTime", "end")
+		copyCSV("addedAttendeeEmails", "attendees")
+	case "google_calendar_respond":
+		copyArg("calendarId", "calendar_id")
+		copyArg("eventId", "event_id")
+		copyArg("responseStatus", "response")
+	case "google_tasks_create":
+		copyArg("taskListId", "tasklist_id")
+		copyArg("title", "title")
+		copyArg("description", "notes")
+		if !copyTaskDue(result, args) {
+			return nil, false
+		}
+	case "google_tasks_delete":
+		copyArg("taskId", "task_id")
+	case "google_chat_send":
+		if strings.TrimSpace(stringArg(args, "thread_key", "")) != "" {
+			return nil, false
+		}
+		copyArg("conversationId", "space_name")
+		copyArg("messageText", "text")
+		copyArg("threadId", "thread_name")
+	default:
+		return nil, false
+	}
+	return result, true
+}
+
+func copyTaskDue(result, args map[string]any) bool {
+	due := strings.TrimSpace(stringArg(args, "due", ""))
+	if due == "" {
+		return true
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, due)
+	if err != nil {
+		return false
+	}
+	result["scheduledDate"] = parsed.Format("2006-01-02")
+	result["scheduledTime"] = parsed.Format("15:04:05")
+	if zone := parsed.Location().String(); zone != "" && zone != "Local" {
+		result["timeZone"] = zone
+	}
+	return true
+}
+
+func camelCase(value string) string {
+	parts := strings.Split(value, "_")
+	if len(parts) == 0 {
+		return value
+	}
+	result := parts[0]
+	for _, part := range parts[1:] {
+		if part == "" {
+			continue
+		}
+		result += strings.ToUpper(part[:1]) + part[1:]
+	}
+	return result
 }
 
 func (d *Dispatcher) sheetsUpdate(ctx context.Context, args map[string]any, appendRows bool) (any, error) {

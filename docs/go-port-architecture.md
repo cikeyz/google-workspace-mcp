@@ -19,7 +19,7 @@ The public surface preserves all existing `google_*` tool names and four prompts
 
 ## Backend policy
 
-Hosted Google Workspace MCP is preferred for supported standard capabilities. Local REST is used for capabilities the hosted service does not expose. Automatic read fallback is limited to unsupported capabilities and genuine transport or upstream availability failures after bounded retry. Quota-triggered REST fallback requires explicit operator opt-in and remains read-only. Writes never auto-fail over after an uncertain response. Set `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY=true` in a deployment that wants to refresh hosted `tools/list` schemas before registration. Discovery failures preserve the checked-in manifest schemas.
+Hosted Google Workspace MCP is preferred for supported standard capabilities. Local REST is used for capabilities the hosted service does not expose or whose legacy argument shape cannot be translated safely. Exact hosted write overlaps translate arguments and call the hosted backend only during staged commit. Automatic read fallback is limited to unsupported capabilities and genuine transport or upstream availability failures after bounded retry. Quota-triggered REST fallback requires explicit operator opt-in and remains read-only. Writes never auto-fail over after an uncertain response. Set `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY=true` in a deployment that wants to refresh hosted `tools/list` schemas before registration. Discovery failures preserve the checked-in manifest schemas.
 
 The account boundary is user-level Workspace access. Admin, Vault, organization Directory, and other organization-only capabilities are excluded.
 

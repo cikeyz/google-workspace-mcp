@@ -85,6 +85,52 @@ func TestHostedReadIsPrimary(t *testing.T) {
 	}
 }
 
+func TestHostedMutationApplyUsesHostedBackend(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if request["method"] != "tools/call" {
+			t.Fatalf("method = %#v", request["method"])
+		}
+		params := request["params"].(map[string]any)
+		if params["name"] != "update_values" {
+			t.Fatalf("hosted tool = %#v", params["name"])
+		}
+		arguments := params["arguments"].(map[string]any)
+		if arguments["spreadsheetId"] != "sheet-id" || arguments["range"] != "Sheet1!A1" {
+			t.Fatalf("hosted arguments = %#v", arguments)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"updated":true}}`))
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	manifest, err := registry.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := NewHostedRouter(client, manifest)
+	dispatcher := NewWithHosted(nil, router)
+	result, err := dispatcher.Apply(context.Background(), "google_sheets_update", map[string]any{
+		"spreadsheet_id": "sheet-id",
+		"range_":         "Sheet1!A1",
+		"values":         []any{[]any{"value"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("hosted calls = %d, want 1", calls)
+	}
+	if result.(map[string]any)["updated"] != true {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
 func TestHostedSchemaDiscoveryCachesInputSchema(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request map[string]any

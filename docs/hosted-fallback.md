@@ -10,7 +10,7 @@ The initialize request includes `protocolVersion`, `clientInfo`, and `capabiliti
 
 The adapter converts non-success HTTP responses, transport failures, and JSON-RPC errors into typed errors. It does not retry or fail over by itself. Routing belongs to the fallback policy so a caller can account for the operation's read/write safety and retry count.
 
-The Go service dispatcher now uses the adapter as the primary backend for configured read-only legacy overlaps. It selects `/mcp/v1self` when the equivalent advertises that endpoint and falls back to `/mcp/v1` for tools that require the full endpoint. The local REST dispatcher is used only after the bounded read retry policy permits it. Mutation tools remain staged and fail closed until a concrete apply handler translates their legacy arguments and performs any required revalidation.
+The Go service dispatcher uses the adapter as the primary backend for configured read-only legacy overlaps. It selects `/mcp/v1self` when the equivalent advertises that endpoint and falls back to `/mcp/v1` for tools that require the full endpoint. Exact hosted write overlaps translate their legacy arguments and call the hosted backend only during staged commit. Shape-incompatible or local-only writes use the local REST apply handler. A hosted write error never auto-fails over after the request has been sent.
 
 ## Fallback decisions
 

@@ -160,10 +160,21 @@ func (r *HostedRouter) Policy() HostedPolicy {
 }
 
 func (r *HostedRouter) Call(ctx context.Context, descriptor registry.LegacyTool, args map[string]any) (any, bool, error) {
+	return r.call(ctx, descriptor, args, false)
+}
+
+// CallWrite invokes a hosted mutation during an already-authorized staged
+// commit. It deliberately performs no retry or local fallback. The staging
+// manager keeps the operation available when the response is ambiguous.
+func (r *HostedRouter) CallWrite(ctx context.Context, descriptor registry.LegacyTool, args map[string]any) (any, bool, error) {
+	return r.call(ctx, descriptor, args, true)
+}
+
+func (r *HostedRouter) call(ctx context.Context, descriptor registry.LegacyTool, args map[string]any, allowWrite bool) (any, bool, error) {
 	if r == nil || len(descriptor.Routing.HostedEquivalents) == 0 {
 		return nil, false, nil
 	}
-	if descriptor.Mutability == "write" || descriptor.Mutability == "local_write" {
+	if !allowWrite && (descriptor.Mutability == "write" || descriptor.Mutability == "local_write") {
 		return nil, true, ErrWriteRequiresStage
 	}
 	for _, equivalent := range descriptor.Routing.HostedEquivalents {
