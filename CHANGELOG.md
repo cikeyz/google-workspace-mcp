@@ -2,6 +2,9 @@
 
 ## v3.0.0 (2026-12-19) - native Go runtime
 
+See the [curated release notes](docs/releases/v3.0.0.md) for the migration,
+transport, fallback, validation, and artifact details.
+
 - Removed the retired legacy runtime, setup helpers, manifest generator, and
   legacy-only documentation and tests after preserving an external workspace
   backup.
