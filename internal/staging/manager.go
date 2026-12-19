@@ -245,7 +245,12 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 	if op.Revalidate != nil {
 		m.committing[id] = true
 		m.mu.Unlock()
-		m.auditStart(op)
+		if err := m.auditStart(op); err != nil {
+			m.mu.Lock()
+			delete(m.committing, id)
+			m.mu.Unlock()
+			return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "commit audit unavailable: " + err.Error()}, nil
+		}
 		auditStarted = true
 		err := op.Revalidate(ctx)
 		m.mu.Lock()
@@ -280,7 +285,12 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 	m.committing[id] = true
 	m.mu.Unlock()
 	if !auditStarted {
-		m.auditStart(op)
+		if err := m.auditStart(op); err != nil {
+			m.mu.Lock()
+			delete(m.committing, id)
+			m.mu.Unlock()
+			return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "commit audit unavailable: " + err.Error()}, nil
+		}
 	}
 
 	result, err := op.Apply(ctx)
@@ -313,16 +323,16 @@ func cronWritesBlocked() bool {
 }
 
 func (m *Manager) audit(result CommitEnvelope) {
-	m.auditEvent("commit_finished", map[string]any{"operation": result})
+	_ = m.auditEvent("commit_finished", map[string]any{"operation": result})
 }
 
-func (m *Manager) auditStart(op Operation) {
+func (m *Manager) auditStart(op Operation) error {
 	digest := ""
 	if data, err := json.Marshal(op.Args); err == nil {
 		digestBytes := sha256.Sum256(data)
 		digest = hex.EncodeToString(digestBytes[:])
 	}
-	m.auditEvent("commit_started", map[string]any{
+	return m.auditEvent("commit_started", map[string]any{
 		"operation_id": op.ID,
 		"tool":         op.Tool,
 		"staged_at":    op.StagedAt.UTC().Format(time.RFC3339Nano),
@@ -344,9 +354,9 @@ func auditTargets(args map[string]any) map[string]string {
 	return targets
 }
 
-func (m *Manager) auditEvent(event string, payload map[string]any) {
+func (m *Manager) auditEvent(event string, payload map[string]any) error {
 	if m == nil || m.auditPath == "" {
-		return
+		return nil
 	}
 	m.auditMu.Lock()
 	defer m.auditMu.Unlock()
@@ -359,19 +369,20 @@ func (m *Manager) auditEvent(event string, payload map[string]any) {
 	}
 	data, err := json.Marshal(record)
 	if err != nil {
-		return
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(m.auditPath), 0o700); err != nil {
-		return
+		return err
 	}
 	file, err := os.OpenFile(m.auditPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return
+		return err
 	}
 	defer file.Close()
 	if _, err := file.Write(append(data, '\n')); err != nil {
-		return
+		return err
 	}
+	return nil
 }
 
 func (m *Manager) nowTime() time.Time {
