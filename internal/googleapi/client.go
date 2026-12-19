@@ -82,6 +82,32 @@ func (c *Client) endpoint(path string, query url.Values) (string, error) {
 // DoJSON sends a JSON request and decodes a successful JSON response. A nil
 // output is valid for successful empty responses.
 func (c *Client) DoJSON(ctx context.Context, method, path string, query url.Values, input, output any) error {
+	requestURL, err := c.endpoint(path, query)
+	if err != nil {
+		return fmt.Errorf("build request URL: %w", err)
+	}
+	return c.doJSONURL(ctx, method, requestURL, input, output)
+}
+
+// DoJSONAt is the same operation as DoJSON with a service-specific absolute
+// URL. Google Workspace services use separate API hosts, so callers should use
+// this method when the default www.googleapis.com host is not authoritative.
+func (c *Client) DoJSONAt(ctx context.Context, method, endpoint string, query url.Values, input, output any) error {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return fmt.Errorf("parse request URL: %w", err)
+	}
+	values := u.Query()
+	for key, items := range query {
+		for _, item := range items {
+			values.Add(key, item)
+		}
+	}
+	u.RawQuery = values.Encode()
+	return c.doJSONURL(ctx, method, u.String(), input, output)
+}
+
+func (c *Client) doJSONURL(ctx context.Context, method, requestURL string, input, output any) error {
 	var body io.Reader
 	if input != nil {
 		encoded, err := json.Marshal(input)
@@ -89,10 +115,6 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, query url.Valu
 			return fmt.Errorf("encode request: %w", err)
 		}
 		body = strings.NewReader(string(encoded))
-	}
-	requestURL, err := c.endpoint(path, query)
-	if err != nil {
-		return fmt.Errorf("build request URL: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, body)
 	if err != nil {
@@ -133,6 +155,25 @@ func (c *Client) DoStream(ctx context.Context, method, path string, query url.Va
 	if err != nil {
 		return nil, fmt.Errorf("build request URL: %w", err)
 	}
+	return c.doStreamURL(ctx, method, requestURL)
+}
+
+func (c *Client) DoStreamAt(ctx context.Context, method, endpoint string, query url.Values) (*http.Response, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("parse request URL: %w", err)
+	}
+	values := u.Query()
+	for key, items := range query {
+		for _, item := range items {
+			values.Add(key, item)
+		}
+	}
+	u.RawQuery = values.Encode()
+	return c.doStreamURL(ctx, method, u.String())
+}
+
+func (c *Client) doStreamURL(ctx context.Context, method, requestURL string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)

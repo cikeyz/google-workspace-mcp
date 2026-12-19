@@ -91,8 +91,18 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 }
 
 func (d *Dispatcher) get(ctx context.Context, path string, query url.Values) (map[string]any, error) {
+	return d.getAt(ctx, "", path, query)
+}
+
+func (d *Dispatcher) getAt(ctx context.Context, serviceBase, path string, query url.Values) (map[string]any, error) {
 	var result map[string]any
-	if err := d.API.DoJSON(ctx, http.MethodGet, path, query, nil, &result); err != nil {
+	if serviceBase == "" {
+		if err := d.API.DoJSON(ctx, http.MethodGet, path, query, nil, &result); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+	if err := d.API.DoJSONAt(ctx, http.MethodGet, serviceBase+path, query, nil, &result); err != nil {
 		return nil, err
 	}
 	return result, nil

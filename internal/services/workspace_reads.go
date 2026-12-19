@@ -12,7 +12,7 @@ func (d *Dispatcher) docsRead(ctx context.Context, args map[string]any) (any, er
 	if err != nil {
 		return nil, err
 	}
-	return d.get(ctx, "/docs/v1/documents/"+id, nil)
+	return d.getAt(ctx, "https://docs.googleapis.com", "/v1/documents/"+id, nil)
 }
 
 func (d *Dispatcher) formsList(ctx context.Context, args map[string]any) (any, error) {
@@ -28,7 +28,7 @@ func (d *Dispatcher) formsGet(ctx context.Context, args map[string]any) (any, er
 	if err != nil {
 		return nil, err
 	}
-	return d.get(ctx, "/v1/forms/"+id, nil)
+	return d.getAt(ctx, "https://forms.googleapis.com", "/v1/forms/"+id, nil)
 }
 
 func (d *Dispatcher) formsResponses(ctx context.Context, args map[string]any) (any, error) {
@@ -39,7 +39,7 @@ func (d *Dispatcher) formsResponses(ctx context.Context, args map[string]any) (a
 	query := url.Values{}
 	queryInt(query, "pageSize", intArg(args, "max_results", 50))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
-	return d.get(ctx, "/v1/forms/"+id+"/responses", query)
+	return d.getAt(ctx, "https://forms.googleapis.com", "/v1/forms/"+id+"/responses", query)
 }
 
 func (d *Dispatcher) gmailSearch(ctx context.Context, args map[string]any) (any, error) {
@@ -47,7 +47,7 @@ func (d *Dispatcher) gmailSearch(ctx context.Context, args map[string]any) (any,
 	queryString(query, "q", stringArg(args, "query", ""))
 	queryInt(query, "maxResults", intArg(args, "max_results", 10))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
-	return d.get(ctx, "/gmail/v1/users/me/messages", query)
+	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/messages", query)
 }
 
 func (d *Dispatcher) gmailGet(ctx context.Context, args map[string]any) (any, error) {
@@ -56,7 +56,7 @@ func (d *Dispatcher) gmailGet(ctx context.Context, args map[string]any) (any, er
 		return nil, err
 	}
 	query := url.Values{"format": {"full"}}
-	return d.get(ctx, "/gmail/v1/users/me/messages/"+id, query)
+	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/messages/"+id, query)
 }
 
 func (d *Dispatcher) gmailThreadGet(ctx context.Context, args map[string]any) (any, error) {
@@ -64,7 +64,7 @@ func (d *Dispatcher) gmailThreadGet(ctx context.Context, args map[string]any) (a
 	if err != nil {
 		return nil, err
 	}
-	return d.get(ctx, "/gmail/v1/users/me/threads/"+id, url.Values{"format": {"full"}})
+	return d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/threads/"+id, url.Values{"format": {"full"}})
 }
 
 func (d *Dispatcher) calendarList(ctx context.Context, args map[string]any) (any, error) {

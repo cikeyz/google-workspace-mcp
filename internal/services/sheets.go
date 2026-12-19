@@ -22,7 +22,7 @@ func (d *Dispatcher) sheetsMetadata(ctx context.Context, args map[string]any) (a
 	if boolArg(args, "full", false) {
 		query.Set("includeGridData", "true")
 	}
-	return d.get(ctx, "/sheets/v4/spreadsheets/"+id, query)
+	return d.getAt(ctx, "https://sheets.googleapis.com", "/v4/spreadsheets/"+id, query)
 }
 
 func (d *Dispatcher) sheetsRead(ctx context.Context, args map[string]any) (any, error) {
@@ -36,7 +36,7 @@ func (d *Dispatcher) sheetsRead(ctx context.Context, args map[string]any) (any, 
 	}
 	query := url.Values{}
 	queryString(query, "majorDimension", stringArg(args, "major_dimension", "ROWS"))
-	return d.get(ctx, "/sheets/v4/spreadsheets/"+id+"/values/"+url.PathEscape(rangeName), query)
+	return d.getAt(ctx, "https://sheets.googleapis.com", "/v4/spreadsheets/"+id+"/values/"+url.PathEscape(rangeName), query)
 }
 
 func (d *Dispatcher) sheetsConditionalFormats(ctx context.Context, args map[string]any) (any, error) {
@@ -44,5 +44,5 @@ func (d *Dispatcher) sheetsConditionalFormats(ctx context.Context, args map[stri
 	if err != nil {
 		return nil, err
 	}
-	return d.get(ctx, "/sheets/v4/spreadsheets/"+id, url.Values{"includeGridData": {"true"}})
+	return d.getAt(ctx, "https://sheets.googleapis.com", "/v4/spreadsheets/"+id, url.Values{"includeGridData": {"true"}})
 }

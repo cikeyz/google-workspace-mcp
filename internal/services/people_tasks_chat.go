@@ -9,13 +9,13 @@ func (d *Dispatcher) peopleContacts(ctx context.Context, args map[string]any) (a
 	query := url.Values{"personFields": {"names,emailAddresses,phoneNumbers,organizations,metadata"}}
 	queryInt(query, "pageSize", intArg(args, "max_results", 50))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
-	return d.get(ctx, "/v1/people/me/connections", query)
+	return d.getAt(ctx, "https://people.googleapis.com", "/v1/people/me/connections", query)
 }
 
 func (d *Dispatcher) peopleSearch(ctx context.Context, args map[string]any) (any, error) {
 	query := url.Values{"query": {stringArg(args, "query", "")}, "readMask": {"names,emailAddresses,phoneNumbers,organizations,metadata"}}
 	queryInt(query, "pageSize", intArg(args, "max_results", 10))
-	return d.get(ctx, "/v1/people:searchContacts", query)
+	return d.getAt(ctx, "https://people.googleapis.com", "/v1/people:searchContacts", query)
 }
 
 func (d *Dispatcher) peopleGet(ctx context.Context, args map[string]any) (any, error) {
@@ -23,7 +23,7 @@ func (d *Dispatcher) peopleGet(ctx context.Context, args map[string]any) (any, e
 	if err != nil {
 		return nil, err
 	}
-	return d.get(ctx, "/v1/"+id, url.Values{"personFields": {"names,emailAddresses,phoneNumbers,organizations,metadata"}})
+	return d.getAt(ctx, "https://people.googleapis.com", "/v1/"+id, url.Values{"personFields": {"names,emailAddresses,phoneNumbers,organizations,metadata"}})
 }
 
 func (d *Dispatcher) slidesGet(ctx context.Context, args map[string]any) (any, error) {
@@ -31,13 +31,13 @@ func (d *Dispatcher) slidesGet(ctx context.Context, args map[string]any) (any, e
 	if err != nil {
 		return nil, err
 	}
-	return d.get(ctx, "/slides/v1/presentations/"+id, nil)
+	return d.getAt(ctx, "https://slides.googleapis.com", "/v1/presentations/"+id, nil)
 }
 
 func (d *Dispatcher) tasksLists(ctx context.Context, args map[string]any) (any, error) {
 	query := url.Values{}
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
-	return d.get(ctx, "/tasks/v1/users/@me/lists", query)
+	return d.getAt(ctx, "https://tasks.googleapis.com", "/tasks/v1/users/@me/lists", query)
 }
 
 func (d *Dispatcher) tasksList(ctx context.Context, args map[string]any) (any, error) {
@@ -49,7 +49,7 @@ func (d *Dispatcher) tasksList(ctx context.Context, args map[string]any) (any, e
 	queryInt(query, "maxResults", intArg(args, "max_results", 50))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	queryString(query, "showCompleted", boolString(args, "show_completed", true))
-	return d.get(ctx, "/tasks/v1/lists/"+id+"/tasks", query)
+	return d.getAt(ctx, "https://tasks.googleapis.com", "/tasks/v1/lists/"+id+"/tasks", query)
 }
 
 func (d *Dispatcher) tasksGet(ctx context.Context, args map[string]any) (any, error) {
@@ -61,7 +61,7 @@ func (d *Dispatcher) tasksGet(ctx context.Context, args map[string]any) (any, er
 	if err != nil {
 		return nil, err
 	}
-	return d.get(ctx, "/tasks/v1/lists/"+listID+"/tasks/"+taskID, nil)
+	return d.getAt(ctx, "https://tasks.googleapis.com", "/tasks/v1/lists/"+listID+"/tasks/"+taskID, nil)
 }
 
 func (d *Dispatcher) chatSpaces(ctx context.Context, args map[string]any) (any, error) {
@@ -71,7 +71,7 @@ func (d *Dispatcher) chatSpaces(ctx context.Context, args map[string]any) (any, 
 	if boolArg(args, "full", false) {
 		query.Set("useAdminAccess", "false")
 	}
-	return d.get(ctx, "/v1/spaces", query)
+	return d.getAt(ctx, "https://chat.googleapis.com", "/v1/spaces", query)
 }
 
 func (d *Dispatcher) chatMessages(ctx context.Context, args map[string]any) (any, error) {
@@ -82,7 +82,7 @@ func (d *Dispatcher) chatMessages(ctx context.Context, args map[string]any) (any
 	query := url.Values{}
 	queryInt(query, "pageSize", intArg(args, "max_results", 50))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
-	return d.get(ctx, "/v1/"+space+"/messages", query)
+	return d.getAt(ctx, "https://chat.googleapis.com", "/v1/"+space+"/messages", query)
 }
 
 func (d *Dispatcher) chatMembers(ctx context.Context, args map[string]any) (any, error) {
@@ -93,7 +93,7 @@ func (d *Dispatcher) chatMembers(ctx context.Context, args map[string]any) (any,
 	query := url.Values{}
 	queryInt(query, "pageSize", intArg(args, "max_results", 50))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
-	return d.get(ctx, "/v1/"+space+"/members", query)
+	return d.getAt(ctx, "https://chat.googleapis.com", "/v1/"+space+"/members", query)
 }
 
 func (d *Dispatcher) meetGetSpace(ctx context.Context, args map[string]any) (any, error) {
@@ -101,7 +101,7 @@ func (d *Dispatcher) meetGetSpace(ctx context.Context, args map[string]any) (any
 	if err != nil {
 		return nil, err
 	}
-	return d.get(ctx, "/v2/"+space, nil)
+	return d.getAt(ctx, "https://meet.googleapis.com", "/v2/"+space, nil)
 }
 
 func boolString(args map[string]any, name string, fallback bool) string {
