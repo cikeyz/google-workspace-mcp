@@ -23,6 +23,7 @@ import (
 
 const defaultDaemonAddress = "127.0.0.1:8765"
 const defaultShimConcurrency = 64
+const defaultShimHTTPTimeout = 10 * time.Minute
 
 var daemonShutdownTimeout = 5 * time.Second
 
@@ -47,6 +48,7 @@ func (s *Server) HTTPHandler() http.Handler {
 		JSONResponse:                 true,
 		PropagateRequestCancellation: true,
 		MaxRequestBodyBytes:          32 << 20,
+		CrossOriginProtection:        http.NewCrossOriginProtection(),
 	})
 }
 
@@ -167,7 +169,10 @@ func runStdioShim(ctx context.Context, endpoint string, input io.Reader, output 
 	if concurrencyLimit <= 0 {
 		return errors.New("stdio shim concurrency limit must be positive")
 	}
-	httpClient := &http.Client{}
+	// Keep a hung daemon from blocking the stdio client forever when the caller
+	// does not attach a request deadline. MCP cancellation still aborts requests
+	// earlier through the request context.
+	httpClient := &http.Client{Timeout: defaultShimHTTPTimeout}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 4096), 32<<20)
 	var sessionID string

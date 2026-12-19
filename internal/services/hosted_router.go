@@ -260,13 +260,13 @@ func hostedReadArgs(legacyName, hostedName string, args map[string]any) (map[str
 		delete(result, "page_token")
 	}
 	if value, ok := args["max_results"]; ok {
-		// Google hosted connectors use pageSize for list/search tools. Gmail's
-		// search tools retain maxResults in their published contract.
-		if strings.HasPrefix(hostedName, "search_") && strings.Contains(legacyName, "gmail") {
+		// Google hosted connectors use pageSize for list/search tools. People
+		// search_contacts is the exception and publishes maxResults.
+		result["pageSize"] = value
+		delete(result, "maxResults")
+		if legacyName == "google_people_search_contacts" {
 			result["maxResults"] = value
-		} else {
-			result["pageSize"] = value
-			delete(result, "maxResults")
+			delete(result, "pageSize")
 		}
 		delete(result, "max_results")
 	}
@@ -276,12 +276,47 @@ func hostedReadArgs(legacyName, hostedName string, args map[string]any) (map[str
 			result["orderBy"] = value
 			delete(result, "order")
 		}
+	case "google_drive_revisions":
+		// Hosted list_file_revisions currently accepts only fileId. Preserve
+		// pagination semantics by using local REST when legacy paging is used.
+		if _, ok := args["max_results"]; ok {
+			return nil, false
+		}
+		if _, ok := args["page_token"]; ok {
+			return nil, false
+		}
 	case "google_sheets_metadata":
 		if value, ok := args["include_grid_data"]; ok {
 			result["includeGridData"] = value
 			delete(result, "include_grid_data")
 		}
 	case "google_calendar_list", "google_calendar_search_events":
+		if legacyName == "google_calendar_list" {
+			// The hosted list_events schema currently publishes only its
+			// pagination fields. Calendar windows, query text, calendar scope,
+			// and timezone are supported by the local REST contract, so keep
+			// those calls local instead of sending unknown hosted fields.
+			for _, key := range []string{"start", "end", "q", "calendar_id", "time_zone"} {
+				if _, ok := args[key]; ok {
+					return nil, false
+				}
+			}
+		}
+		if legacyName == "google_calendar_search_events" {
+			if _, ok := args["start"]; ok {
+				return nil, false
+			}
+			if _, ok := args["end"]; ok {
+				return nil, false
+			}
+			if _, ok := args["calendar_id"]; ok {
+				return nil, false
+			}
+			if value, ok := args["q"]; ok {
+				result["query"] = value
+				delete(result, "q")
+			}
+		}
 		if value, ok := args["start"]; ok {
 			result["timeMin"] = value
 			delete(result, "start")
@@ -290,12 +325,67 @@ func hostedReadArgs(legacyName, hostedName string, args map[string]any) (map[str
 			result["timeMax"] = value
 			delete(result, "end")
 		}
-	case "google_calendar_suggest_time":
-		for legacy, hosted := range map[string]string{"time_min": "timeMin", "time_max": "timeMax", "duration_minutes": "durationMinutes", "calendar_ids": "calendarIds"} {
-			if value, ok := args[legacy]; ok {
-				result[hosted] = value
-				delete(result, legacy)
+	case "google_tasks_list":
+		// Hosted Tasks uses a structured filter. The legacy contract's date
+		// bounds and show_hidden flag have no equivalent, so keep those calls
+		// on the local REST path instead of sending invalid fields upstream.
+		if _, ok := args["show_hidden"]; ok {
+			return nil, false
+		}
+		if _, ok := args["due_min"]; ok {
+			return nil, false
+		}
+		if _, ok := args["due_max"]; ok {
+			return nil, false
+		}
+		filter := map[string]any{}
+		if value, ok := args["tasklist_id"]; ok {
+			id, ok := value.(string)
+			if !ok {
+				return nil, false
 			}
+			if id == "@default" {
+				id = "~default"
+			}
+			filter["taskListId"] = id
+			delete(result, "tasklistId")
+		}
+		if value, ok := args["show_completed"]; ok && value != nil {
+			completed, ok := value.(bool)
+			if !ok {
+				return nil, false
+			}
+			if completed {
+				filter["state"] = "ALL"
+			} else {
+				filter["state"] = "UNCOMPLETED"
+			}
+			delete(result, "showCompleted")
+		}
+		if value, ok := args["show_deleted"]; ok && value != nil {
+			deleted, ok := value.(bool)
+			if !ok {
+				return nil, false
+			}
+			filter["includeDeleted"] = deleted
+			delete(result, "showDeleted")
+		}
+		if len(filter) > 0 {
+			result["filter"] = filter
+		}
+	case "google_tasks_get":
+		// Hosted get_task identifies the task globally and does not accept the
+		// legacy task-list field.
+		delete(result, "tasklistId")
+	case "google_chat_messages":
+		if value, ok := args["space_name"]; ok {
+			result["conversationId"] = value
+			delete(result, "spaceName")
+		}
+	case "google_chat_search_conversations":
+		if value, ok := args["query"]; ok {
+			result["spaceNameQuery"] = value
+			delete(result, "query")
 		}
 	}
 	return result, true
@@ -321,16 +411,14 @@ var hostedReadArgumentAllowlist = map[string]map[string]bool{
 	"google_calendar_list":             allowArgs("start", "end", "max_results", "page_token", "q", "time_zone", "calendar_id"),
 	"google_calendar_list_calendars":   allowArgs("max_results", "page_token"),
 	"google_calendar_search_events":    allowArgs("q", "start", "end", "calendar_id", "max_results", "page_token"),
-	"google_calendar_suggest_time":     allowArgs("time_min", "time_max", "duration_minutes", "calendar_ids"),
 	"google_people_profile":            allowArgs(),
 	"google_people_search_contacts":    allowArgs("query", "max_results"),
 	"google_slides_get":                allowArgs("presentation_id"),
 	"google_tasks_get":                 allowArgs("tasklist_id", "task_id"),
 	"google_tasks_list":                allowArgs("tasklist_id", "max_results", "page_token", "show_completed", "show_deleted", "show_hidden", "due_min", "due_max"),
 	"google_tasks_lists":               allowArgs("page_token"),
-	"google_chat_members":              allowArgs("space_name", "max_results", "page_token"),
 	"google_chat_messages":             allowArgs("space_name", "max_results", "page_token", "filter_", "order_by"),
-	"google_chat_search_conversations": allowArgs("query", "max_results"),
+	"google_chat_search_conversations": allowArgs("query", "max_results", "page_token"),
 }
 
 func allowArgs(names ...string) map[string]bool {
@@ -350,6 +438,7 @@ func (r *HostedRouter) CallCapability(ctx context.Context, capability registry.U
 	if !ok || client == nil {
 		return nil, false, nil
 	}
+	args = hostedCapabilityArgs(capability.ProposedName, args)
 	response, err := client.Call(ctx, "tools/call", map[string]any{
 		"name":      capability.UpstreamTool,
 		"arguments": args,
@@ -367,6 +456,68 @@ func (r *HostedRouter) CallCapability(ctx context.Context, capability registry.U
 		}
 	}
 	return attachHostedProvenance(result, response.Provenance), true, nil
+}
+
+// hostedCapabilityArgs translates stable legacy argument names into the
+// structured contracts published by hosted-only tools. Callers may still pass
+// the upstream names directly, so these mappings are additive.
+func hostedCapabilityArgs(name string, args map[string]any) map[string]any {
+	result := make(map[string]any, len(args)+1)
+	for key, value := range args {
+		result[key] = value
+	}
+	switch name {
+	case "google_chat_search_messages":
+		searchParameters, exists := result["searchParameters"].(map[string]any)
+		if !exists {
+			searchParameters = map[string]any{}
+		}
+		if query, ok := result["query"].(string); ok {
+			if strings.TrimSpace(query) != "" {
+				searchParameters["keywords"] = []string{query}
+			}
+			delete(result, "query")
+		}
+		for legacy, hosted := range map[string]string{
+			"conversation_id":     "conversationId",
+			"conversation_types":  "conversationTypes",
+			"end_time":            "endTime",
+			"has_attachment":      "hasAttachment",
+			"has_link":            "hasLink",
+			"is_unread":           "isUnread",
+			"mentions_me":         "mentionsMe",
+			"space_display_names": "spaceDisplayNames",
+			"start_time":          "startTime",
+		} {
+			if value, ok := result[legacy]; ok {
+				searchParameters[hosted] = value
+				delete(result, legacy)
+			}
+		}
+		if value, ok := result["keywords"]; ok {
+			searchParameters["keywords"] = value
+			delete(result, "keywords")
+		}
+		result["searchParameters"] = searchParameters
+		if value, ok := result["max_results"]; ok {
+			result["pageSize"] = value
+			delete(result, "max_results")
+		}
+		if value, ok := result["page_token"]; ok {
+			result["pageToken"] = value
+			delete(result, "page_token")
+		}
+	case "google_drive_get_shared_drive_metadata":
+		if value, ok := result["drive_id"]; ok {
+			result["sharedDriveId"] = value
+			delete(result, "drive_id")
+		}
+		if value, ok := result["shared_drive_id"]; ok {
+			result["sharedDriveId"] = value
+			delete(result, "shared_drive_id")
+		}
+	}
+	return result
 }
 
 func attachHostedProvenance(result any, provenance hosted.Provenance) any {

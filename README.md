@@ -271,6 +271,7 @@ Empty results are `{"items": [], "has_more": false}`, never an error.
 | `GOOGLE_TOKEN_PATH` | `<state>/google_token.json` | OAuth token override |
 | `GOOGLE_CLIENT_SECRET_PATH` | `<state>/google_client_secret.json` | OAuth client override |
 | `GOOGLE_DOWNLOAD_DIR` | `<state>/downloads/google` | Download target |
+| `GOOGLE_DOWNLOAD_MAX_BYTES` | `536870912` | Maximum bytes written by Drive, revision, and Gmail attachment downloads |
 | `GOOGLE_UPLOAD_ROOT` | Empty | Required upload staging root. Local upload paths must resolve inside this directory |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_ADDR` | `127.0.0.1:8765` | Streamable HTTP daemon bind address |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_URL` | `http://127.0.0.1:8765/mcp` | stdio shim target |

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,12 +26,15 @@ import (
 var unsafeDownloadName = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
 var reservedDownloadName = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$`)
 
+const defaultDownloadMaxBytes int64 = 512 << 20
+const maxDownloadLimit int64 = 1<<63 - 2
+
 func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (any, error) {
 	id, err := escapedID(args, "file_id")
 	if err != nil {
 		return nil, err
 	}
-	meta, err := d.get(ctx, "/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "fields": {"id,name,mimeType,trashed,sha256Checksum,capabilities(canDownload)"}})
+	meta, err := d.get(ctx, "/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "fields": {"id,name,mimeType,size,trashed,sha256Checksum,capabilities(canDownload)"}})
 	if err != nil {
 		return nil, err
 	}
@@ -41,6 +45,10 @@ func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (an
 		if value, present := capabilities["canDownload"].(bool); present && !value {
 			return nil, errors.New("Drive denies canDownload on this file")
 		}
+	}
+	maxBytes := configuredDownloadMaxBytes()
+	if size, ok := downloadSize(meta["size"]); ok && size > maxBytes {
+		return nil, fmt.Errorf("Drive file exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
 	}
 	fileID := stringArg(meta, "id", stringArg(args, "file_id", ""))
 	name := stringArg(meta, "name", fileID)
@@ -56,6 +64,9 @@ func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (an
 		if exportMime == "" {
 			return nil, fmt.Errorf("cannot export Google-native MIME type %s", mimeType)
 		}
+		if !supportedDriveExportMime(mimeType, exportMime) {
+			return nil, fmt.Errorf("export MIME type %q is not supported for Drive file type %q", exportMime, mimeType)
+		}
 		endpoint += "/export"
 		query.Set("mimeType", exportMime)
 		exported = true
@@ -68,6 +79,9 @@ func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (an
 		return nil, err
 	}
 	defer response.Body.Close()
+	if response.ContentLength > maxBytes {
+		return nil, fmt.Errorf("download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
 	directory, err := downloadDirectory()
 	if err != nil {
 		return nil, err
@@ -88,12 +102,15 @@ func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (an
 		_ = os.Remove(tempName)
 	}()
 	digest := sha256.New()
-	size, err := io.Copy(io.MultiWriter(temp, digest), response.Body)
+	size, err := io.Copy(io.MultiWriter(temp, digest), io.LimitReader(response.Body, maxBytes+1))
 	if closeErr := temp.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return nil, fmt.Errorf("write downloaded file: %w", err)
+	}
+	if size > maxBytes {
+		return nil, fmt.Errorf("download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
 	}
 	sha := hex.EncodeToString(digest.Sum(nil))
 	if !exported {
@@ -124,7 +141,7 @@ func (d *Dispatcher) driveRevisionDownload(ctx context.Context, args map[string]
 	if err != nil {
 		return nil, err
 	}
-	fileMeta, err := d.get(ctx, "/drive/v3/files/"+url.PathEscape(fileID), url.Values{"supportsAllDrives": {"true"}, "fields": {"id,name,mimeType,trashed,capabilities(canDownload,canReadRevisions)"}})
+	fileMeta, err := d.get(ctx, "/drive/v3/files/"+url.PathEscape(fileID), url.Values{"supportsAllDrives": {"true"}, "fields": {"id,name,mimeType,size,trashed,capabilities(canDownload,canReadRevisions)"}})
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +156,7 @@ func (d *Dispatcher) driveRevisionDownload(ctx context.Context, args map[string]
 			return nil, errors.New("Drive denies canReadRevisions on this file")
 		}
 	}
+	maxBytes := configuredDownloadMaxBytes()
 	mimeType := stringArg(fileMeta, "mimeType", "")
 	if mimeType == "" || strings.HasPrefix(mimeType, "application/vnd.google-apps") {
 		return nil, errors.New("historical revision downloads require a binary Drive file")
@@ -150,11 +168,17 @@ func (d *Dispatcher) driveRevisionDownload(ctx context.Context, args map[string]
 	if !boolArg(revision, "keepForever", false) {
 		return nil, errors.New("historical binary revision must be marked Keep Forever first")
 	}
+	if size, ok := downloadSize(revision["size"]); ok && size > maxBytes {
+		return nil, fmt.Errorf("Drive revision exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
 	response, err := d.API.DoStream(ctx, http.MethodGet, "/drive/v3/files/"+url.PathEscape(fileID)+"/revisions/"+url.PathEscape(revisionID), url.Values{"supportsAllDrives": {"true"}, "alt": {"media"}})
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
+	if response.ContentLength > maxBytes {
+		return nil, fmt.Errorf("revision download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
 	directory, err := downloadDirectory()
 	if err != nil {
 		return nil, err
@@ -172,12 +196,15 @@ func (d *Dispatcher) driveRevisionDownload(ctx context.Context, args map[string]
 	defer func() { _ = os.Remove(tempName) }()
 	// Drive exposes MD5 for binary revisions, so hash while publishing.
 	md5Hash := md5.New()
-	size, err := io.Copy(io.MultiWriter(temp, md5Hash), response.Body)
+	size, err := io.Copy(io.MultiWriter(temp, md5Hash), io.LimitReader(response.Body, maxBytes+1))
 	if closeErr := temp.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return nil, fmt.Errorf("write revision download: %w", err)
+	}
+	if size > maxBytes {
+		return nil, fmt.Errorf("revision download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
 	}
 	if remote := stringArg(revision, "md5Checksum", ""); remote != "" && !strings.EqualFold(remote, hex.EncodeToString(md5Hash.Sum(nil))) {
 		return nil, errors.New("downloaded revision does not match the revision MD5 checksum")
@@ -209,6 +236,10 @@ func (d *Dispatcher) gmailAttachmentDownload(ctx context.Context, args map[strin
 	}
 	if err != nil {
 		return nil, fmt.Errorf("decode Gmail attachment: %w", err)
+	}
+	maxBytes := configuredDownloadMaxBytes()
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("attachment exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
 	}
 	directory, err := downloadDirectory()
 	if err != nil {
@@ -330,6 +361,47 @@ func defaultExportMime(mime string) string {
 	}
 }
 
+func supportedDriveExportMime(source, target string) bool {
+	supported := map[string]map[string]struct{}{
+		"application/vnd.google-apps.document": {
+			"application/vnd.openxmlformats-officedocument.wordprocessingml.document": {},
+			"application/vnd.oasis.opendocument.text":                                 {},
+			"application/rtf":      {},
+			"application/pdf":      {},
+			"text/plain":           {},
+			"text/html":            {},
+			"application/zip":      {},
+			"application/epub+zip": {},
+			"text/markdown":        {},
+		},
+		"application/vnd.google-apps.spreadsheet": {
+			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {},
+			"application/vnd.oasis.opendocument.spreadsheet":                    {},
+			"application/pdf":           {},
+			"application/zip":           {},
+			"text/csv":                  {},
+			"text/tab-separated-values": {},
+		},
+		"application/vnd.google-apps.presentation": {
+			"application/vnd.openxmlformats-officedocument.presentationml.presentation": {},
+			"application/vnd.oasis.opendocument.presentation":                           {},
+			"application/pdf": {},
+			"text/plain":      {},
+		},
+		"application/vnd.google-apps.drawing": {
+			"application/pdf": {},
+			"image/jpeg":      {},
+			"image/png":       {},
+			"image/svg+xml":   {},
+		},
+		"application/vnd.google-apps.script": {
+			"application/vnd.google-apps.script+json": {},
+		},
+	}
+	_, ok := supported[source][target]
+	return ok
+}
+
 func exportExtension(mime string) string {
 	switch mime {
 	case "application/pdf":
@@ -344,8 +416,12 @@ func exportExtension(mime string) string {
 		return "docx"
 	case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
 		return "xlsx"
+	case "application/vnd.oasis.opendocument.spreadsheet":
+		return "ods"
 	case "application/vnd.openxmlformats-officedocument.presentationml.presentation":
 		return "pptx"
+	case "application/vnd.oasis.opendocument.presentation":
+		return "odp"
 	case "application/vnd.ms-word":
 		return "doc"
 	case "application/vnd.ms-excel":
@@ -380,6 +456,38 @@ func downloadDirectory() (string, error) {
 		return filepath.Clean(value), nil
 	}
 	return state.Resolve(os.Args[0]).Downloads, nil
+}
+
+func configuredDownloadMaxBytes() int64 {
+	if value := strings.TrimSpace(os.Getenv("GOOGLE_DOWNLOAD_MAX_BYTES")); value != "" {
+		if parsed, err := strconv.ParseInt(value, 10, 64); err == nil && parsed > 0 && parsed <= maxDownloadLimit {
+			return parsed
+		}
+	}
+	return defaultDownloadMaxBytes
+}
+
+func downloadSize(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case int:
+		if typed >= 0 {
+			return int64(typed), true
+		}
+	case int64:
+		if typed >= 0 {
+			return typed, true
+		}
+	case float64:
+		if typed >= 0 && typed <= float64(^uint64(0)>>1) {
+			return int64(typed), true
+		}
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
+		if err == nil && parsed >= 0 {
+			return parsed, true
+		}
+	}
+	return 0, false
 }
 
 func safeLeafName(name string) string {

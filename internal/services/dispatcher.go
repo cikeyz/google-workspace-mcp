@@ -657,6 +657,10 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 		}
 		return normalized
 	}
+	if name == "google_drive_get" {
+		normalizeDriveItemAliases(object)
+		return result
+	}
 	keys := map[string][]string{
 		"google_drive_search":              {"files"},
 		"google_drive_recent":              {"files"},
@@ -675,7 +679,7 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 		"google_calendar_list_calendars":   {"items", "calendars"},
 		"google_people_contacts":           {"connections"},
 		"google_people_search":             {"people"},
-		"google_people_search_contacts":    {"people"},
+		"google_people_search_contacts":    {"people", "results"},
 		"google_tasks_lists":               {"items", "taskLists"},
 		"google_tasks_list":                {"items", "tasks"},
 		"google_chat_spaces":               {"spaces"},
@@ -706,6 +710,16 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 		}
 		items = []any{}
 	}
+	for _, item := range items {
+		if itemObject, ok := item.(map[string]any); ok {
+			normalizeDriveItemAliases(itemObject)
+			if name == "google_drive_changes" {
+				if file, ok := itemObject["file"].(map[string]any); ok {
+					normalizeDriveItemAliases(file)
+				}
+			}
+		}
+	}
 	token := stringValue(object["nextPageToken"])
 	if token == "" {
 		token = stringValue(object["next_page_token"])
@@ -723,6 +737,11 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 	if incomplete, ok := object["incompleteSearch"].(bool); ok {
 		out["incomplete_search"] = incomplete
 	}
+	// Drive changes returns a new cursor when the page stream is exhausted.
+	// Preserve it so callers can persist the cursor before polling again.
+	if newStartPageToken := stringValue(object["newStartPageToken"]); newStartPageToken != "" {
+		out["new_start_page_token"] = newStartPageToken
+	}
 	if total, ok := object["resultSizeEstimate"]; ok {
 		out["result_size_estimate"] = total
 	}
@@ -738,6 +757,37 @@ func normalizeLegacyResult(name string, args map[string]any, result any) any {
 		}
 	}
 	return out
+}
+
+// normalizeDriveItemAliases keeps hosted Drive results useful to callers that
+// consume the stable local REST vocabulary. Google-hosted Workspace MCP uses
+// title, fileSize, viewUrl, and parentId for several file fields, while Drive
+// v3 uses name, size, webViewLink, and parents. Preserve every upstream field
+// and add only absent canonical aliases.
+func normalizeDriveItemAliases(item map[string]any) {
+	if item == nil {
+		return
+	}
+	if _, ok := item["name"]; !ok {
+		if value, ok := item["title"]; ok {
+			item["name"] = value
+		}
+	}
+	if _, ok := item["size"]; !ok {
+		if value, ok := item["fileSize"]; ok {
+			item["size"] = value
+		}
+	}
+	if _, ok := item["webViewLink"]; !ok {
+		if value, ok := item["viewUrl"]; ok {
+			item["webViewLink"] = value
+		}
+	}
+	if _, ok := item["parents"]; !ok {
+		if parentID, ok := item["parentId"].(string); ok && parentID != "" {
+			item["parents"] = []any{parentID}
+		}
+	}
 }
 
 func isListMetadataOnly(object map[string]any) bool {

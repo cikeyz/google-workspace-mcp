@@ -13,6 +13,11 @@ import (
 	"golang.org/x/net/html"
 )
 
+const (
+	maxDocumentReadChars = 200000
+	maxGmailBodyChars    = 200000
+)
+
 func (d *Dispatcher) docsRead(ctx context.Context, args map[string]any) (any, error) {
 	id, err := escapedID(args, "document_id")
 	if err != nil {
@@ -25,8 +30,8 @@ func (d *Dispatcher) docsRead(ctx context.Context, args map[string]any) (any, er
 	text := extractDocumentText(document)
 	textChars := utf8.RuneCountInString(text)
 	maxChars := intArg(args, "max_chars", 30000)
-	if maxChars < 1 {
-		return nil, fmt.Errorf("max_chars must be positive")
+	if maxChars < 1 || maxChars > maxDocumentReadChars {
+		return nil, fmt.Errorf("max_chars must be between 1 and %d", maxDocumentReadChars)
 	}
 	if textChars > maxChars {
 		text = string([]rune(text)[:maxChars])
@@ -193,7 +198,15 @@ func (d *Dispatcher) gmailGet(ctx context.Context, args map[string]any) (any, er
 	}
 	full := boolArg(args, "full", false)
 	maxChars := intArg(args, "max_body_chars", 8000)
-	body, start, end, bodyChars := sliceGmailBody(rawBody, start, maxChars, full)
+	if maxChars < 1 || maxChars > maxGmailBodyChars {
+		return nil, fmt.Errorf("max_body_chars must be between 1 and %d", maxGmailBodyChars)
+	}
+	if full {
+		// Full mode remains bounded so a single oversized message cannot exhaust
+		// the MCP process. Callers can page with next_start_char when needed.
+		maxChars = maxGmailBodyChars
+	}
+	body, start, end, bodyChars := sliceGmailBody(rawBody, start, maxChars, false)
 	result := map[string]any{
 		"id":             args["message_id"],
 		"threadId":       message["threadId"],

@@ -127,6 +127,26 @@ func TestExchangeAuthCodeWritesCompatibleToken(t *testing.T) {
 	}
 }
 
+func TestExchangeAuthCodeRejectsCallbackWithoutState(t *testing.T) {
+	dir := t.TempDir()
+	paths := state.Resolve(filepath.Join(dir, "google-workspace.exe"))
+	secret := []byte(`{"installed":{"client_id":"client-id","client_secret":"client-secret","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token","redirect_uris":["http://localhost:1"]}}`)
+	if err := os.MkdirAll(paths.Home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ClientSecret, secret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_REDIRECT_URI", "http://localhost:1")
+	if _, err := AuthorizationURL(paths); err != nil {
+		t.Fatal(err)
+	}
+	err := ExchangeAuthCode(context.Background(), paths, "https://localhost/callback?code=abc")
+	if err == nil || !strings.Contains(err.Error(), "state mismatch") {
+		t.Fatalf("ExchangeAuthCode error = %v", err)
+	}
+}
+
 func pendingState(t *testing.T, paths state.Paths) string {
 	t.Helper()
 	data, err := os.ReadFile(paths.PendingAuth)

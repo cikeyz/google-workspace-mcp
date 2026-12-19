@@ -4,6 +4,12 @@ import "testing"
 
 func TestInputSchemaPreservesLegacyParameters(t *testing.T) {
 	schema := InputSchema(LegacyTool{Parameters: []ParameterSpec{{Name: "range_", Type: "str", Required: true}, {Name: "full", Type: "bool", Default: false}, {Name: "values", Type: "List[str]"}}})
+	if got := schema["$schema"]; got != "https://json-schema.org/draft/2020-12/schema" {
+		t.Fatalf("schema dialect = %#v", got)
+	}
+	if got := schema["additionalProperties"]; got != false {
+		t.Fatalf("additionalProperties = %#v", got)
+	}
 	properties := schema["properties"].(map[string]any)
 	if properties["range_"] == nil || properties["full"] == nil {
 		t.Fatalf("properties = %#v", properties)

@@ -25,7 +25,16 @@ func InputSchema(tool LegacyTool) map[string]any {
 			required = append(required, parameter.Name)
 		}
 	}
-	schema := map[string]any{"type": "object", "properties": properties}
+	// Tool inputs are closed at the top level. This lets MCP clients catch
+	// misspelled arguments before a request reaches a hosted connector or the
+	// local REST fallback. Hosted schema discovery can still add known optional
+	// properties in mcpserver.mergeDiscoveredSchema.
+	schema := map[string]any{
+		"$schema":              "https://json-schema.org/draft/2020-12/schema",
+		"type":                 "object",
+		"properties":           properties,
+		"additionalProperties": false,
+	}
 	if len(required) > 0 {
 		schema["required"] = required
 	}

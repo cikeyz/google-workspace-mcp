@@ -53,6 +53,26 @@ func TestDriveDownloadPublishesCollisionSafeFile(t *testing.T) {
 	}
 }
 
+func TestDriveDownloadRejectsBytesAboveConfiguredLimit(t *testing.T) {
+	directory := t.TempDir()
+	t.Setenv("GOOGLE_DOWNLOAD_DIR", directory)
+	t.Setenv("GOOGLE_DOWNLOAD_MAX_BYTES", "4")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("alt") == "media" {
+			_, _ = w.Write([]byte("hello"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"f1","name":"report.txt","mimeType":"text/plain","capabilities":{"canDownload":true}}`))
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	if _, err := New(api).Call(context.Background(), "google_drive_download", map[string]any{"file_id": "f1"}); err == nil || !strings.Contains(err.Error(), "GOOGLE_DOWNLOAD_MAX_BYTES") {
+		t.Fatalf("download error = %v", err)
+	}
+}
+
 func TestDriveRevisionDownloadChecksMD5(t *testing.T) {
 	directory := t.TempDir()
 	t.Setenv("GOOGLE_DOWNLOAD_DIR", directory)
@@ -143,5 +163,61 @@ func TestExportExtensionCoversCommonFormats(t *testing.T) {
 		if got := exportExtension(mimeType); got != want {
 			t.Errorf("exportExtension(%q) = %q, want %q", mimeType, got, want)
 		}
+	}
+}
+
+func TestSupportedDriveExportMimeMatchesNativeType(t *testing.T) {
+	cases := []struct {
+		source string
+		target string
+		want   bool
+	}{
+		{"application/vnd.google-apps.document", "application/pdf", true},
+		{"application/vnd.google-apps.document", "text/csv", false},
+		{"application/vnd.google-apps.spreadsheet", "text/csv", true},
+		{"application/vnd.google-apps.spreadsheet", "text/plain", false},
+		{"application/vnd.google-apps.presentation", "text/plain", true},
+		{"application/vnd.google-apps.drawing", "image/svg+xml", true},
+		{"application/vnd.google-apps.drawing", "text/plain", false},
+	}
+	for _, test := range cases {
+		if got := supportedDriveExportMime(test.source, test.target); got != test.want {
+			t.Errorf("supportedDriveExportMime(%q, %q) = %v, want %v", test.source, test.target, got, test.want)
+		}
+	}
+}
+
+func TestDownloadSizeAcceptsJSONStringValues(t *testing.T) {
+	if got, ok := downloadSize("1048576"); !ok || got != 1048576 {
+		t.Fatalf("downloadSize(string) = %d, %v", got, ok)
+	}
+	if _, ok := downloadSize("not-a-size"); ok {
+		t.Fatal("invalid string size unexpectedly accepted")
+	}
+}
+
+func TestDriveDownloadRejectsUnsupportedExportMime(t *testing.T) {
+	calledExport := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/drive/v3/files/doc-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"doc-1","name":"doc","mimeType":"application/vnd.google-apps.document","capabilities":{"canDownload":true}}`))
+		case "/drive/v3/files/doc-1/export":
+			calledExport = true
+			t.Fatal("unsupported export request reached Drive")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	_, err := New(api).Call(context.Background(), "google_drive_download", map[string]any{"file_id": "doc-1", "export_mime": "text/csv"})
+	if err == nil || !strings.Contains(err.Error(), "not supported") {
+		t.Fatalf("err = %v", err)
+	}
+	if calledExport {
+		t.Fatal("export endpoint was called for an unsupported MIME type")
 	}
 }

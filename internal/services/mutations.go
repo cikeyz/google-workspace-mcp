@@ -351,6 +351,9 @@ func (d *Dispatcher) driveCommentCreate(ctx context.Context, args map[string]any
 	if content == "" {
 		return nil, errors.New("content is required")
 	}
+	if len([]rune(content)) > 50000 {
+		return nil, errors.New("content must be no more than 50,000 characters")
+	}
 	return d.getJSON(ctx, http.MethodPost, "/drive/v3/files/"+id+"/comments", url.Values{"fields": {"*"}}, map[string]any{"content": content})
 }
 
@@ -363,13 +366,27 @@ func (d *Dispatcher) driveCommentReply(ctx context.Context, args map[string]any)
 	if err != nil {
 		return nil, err
 	}
-	return d.getJSON(ctx, http.MethodPost, "/drive/v3/files/"+fileID+"/comments/"+commentID+"/replies", nil, map[string]any{"content": stringArg(args, "content", "")})
+	content := strings.TrimSpace(stringArg(args, "content", ""))
+	if content == "" {
+		return nil, errors.New("content is required")
+	}
+	if len([]rune(content)) > 50000 {
+		return nil, errors.New("content must be no more than 50,000 characters")
+	}
+	return d.getJSON(ctx, http.MethodPost, "/drive/v3/files/"+fileID+"/comments/"+commentID+"/replies", url.Values{"fields": {"*"}}, map[string]any{"content": content})
 }
 
 func (d *Dispatcher) driveCopy(ctx context.Context, args map[string]any) (any, error) {
 	id, err := escapedID(args, "file_id")
 	if err != nil {
 		return nil, err
+	}
+	source, err := d.get(ctx, "/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "fields": {"mimeType"}})
+	if err != nil {
+		return nil, err
+	}
+	if stringArg(source, "mimeType", "") == "application/vnd.google-apps.folder" {
+		return nil, errors.New("Google Drive files.copy does not copy folders; use google_drive_shortcut or copy files individually")
 	}
 	body := map[string]any{}
 	if name := stringArg(args, "name", ""); name != "" {
@@ -388,7 +405,11 @@ func (d *Dispatcher) driveCreateFile(ctx context.Context, args map[string]any) (
 }
 
 func (d *Dispatcher) driveCreateFolder(ctx context.Context, args map[string]any) (any, error) {
-	body := map[string]any{"name": stringArg(args, "name", ""), "mimeType": "application/vnd.google-apps.folder"}
+	name := stringArg(args, "name", "")
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("name is required")
+	}
+	body := map[string]any{"name": name, "mimeType": "application/vnd.google-apps.folder"}
 	if parent := stringArg(args, "parent_folder_id", ""); parent != "" {
 		body["parents"] = []string{parent}
 	}
@@ -421,6 +442,9 @@ func (d *Dispatcher) driveMetadataUpdate(ctx context.Context, args map[string]an
 			}
 		}
 	}
+	if len(body) == 0 {
+		return nil, errors.New("at least one metadata field is required")
+	}
 	return d.getJSON(ctx, http.MethodPatch, "/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "fields": {"*"}}, body)
 }
 
@@ -442,9 +466,47 @@ func (d *Dispatcher) driveLabelModify(ctx context.Context, args map[string]any) 
 	if remove {
 		modification["removeLabel"] = true
 	} else if raw != "" {
-		var fields []any
+		var fields []map[string]any
 		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 			return nil, fmt.Errorf("field_modifications_json: %w", err)
+		}
+		if fields == nil {
+			return nil, errors.New("field_modifications_json must be an array")
+		}
+		for index, field := range fields {
+			fieldID := strings.TrimSpace(stringArg(field, "fieldId", ""))
+			if fieldID == "" {
+				return nil, fmt.Errorf("field_modifications_json[%d].fieldId is required", index)
+			}
+			operationCount := 0
+			for key, value := range field {
+				switch key {
+				case "fieldId":
+					continue
+				case "setTextValues", "setSelectionValues", "setIntegerValues", "setDateValues", "setUserValues", "unsetValues":
+					operationCount++
+					if key == "unsetValues" {
+						if enabled, ok := value.(bool); !ok || !enabled {
+							return nil, fmt.Errorf("field_modifications_json[%d].unsetValues must be true", index)
+						}
+						continue
+					}
+					values, ok := value.([]any)
+					if !ok || len(values) == 0 {
+						return nil, fmt.Errorf("field_modifications_json[%d].%s must be a non-empty array", index, key)
+					}
+					for valueIndex, item := range values {
+						if _, ok := item.(string); !ok {
+							return nil, fmt.Errorf("field_modifications_json[%d].%s[%d] must be a string", index, key, valueIndex)
+						}
+					}
+				default:
+					return nil, fmt.Errorf("field_modifications_json[%d] contains unsupported key %q", index, key)
+				}
+			}
+			if operationCount > 1 {
+				return nil, fmt.Errorf("field_modifications_json[%d] must contain only one value operation", index)
+			}
 		}
 		modification["fieldModifications"] = fields
 	}
@@ -572,7 +634,11 @@ func (d *Dispatcher) driveShortcut(ctx context.Context, args map[string]any) (an
 	if target == "" {
 		return nil, errors.New("target_file_id is required")
 	}
-	body := map[string]any{"name": stringArg(args, "name", ""), "mimeType": "application/vnd.google-apps.shortcut", "shortcutDetails": map[string]any{"targetId": target}}
+	name := stringArg(args, "name", "")
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("name is required")
+	}
+	body := map[string]any{"name": name, "mimeType": "application/vnd.google-apps.shortcut", "shortcutDetails": map[string]any{"targetId": target}}
 	if parent := stringArg(args, "parent_folder_id", ""); parent != "" {
 		body["parents"] = []string{parent}
 	}
@@ -584,15 +650,45 @@ func (d *Dispatcher) driveUpdate(ctx context.Context, args map[string]any) (any,
 	if err != nil {
 		return nil, err
 	}
+	name := stringArg(args, "name", "")
+	addParents := driveParentIDs(stringArg(args, "add_parents", ""))
+	removeParents := driveParentIDs(stringArg(args, "remove_parents", ""))
+	if strings.TrimSpace(name) == "" && len(addParents) == 0 && len(removeParents) == 0 && strings.TrimSpace(stringArg(args, "modified_time", "")) == "" {
+		return nil, errors.New("nothing to update: supply name, parent change or modified_time")
+	}
+	if len(addParents) > 1 {
+		return nil, errors.New("add_parents may contain only one parent ID")
+	}
+	if len(removeParents) > 1 {
+		return nil, errors.New("remove_parents may contain only one parent ID")
+	}
+	if len(addParents) == 1 && len(removeParents) == 1 && addParents[0] == removeParents[0] {
+		return nil, errors.New("add_parents and remove_parents must identify different folders")
+	}
 	body := map[string]any{}
-	if name := stringArg(args, "name", ""); name != "" {
+	if name != "" {
 		body["name"] = name
 	}
 	addDriveTimes(body, args)
 	query := url.Values{"supportsAllDrives": {"true"}, "fields": {"*"}}
-	queryString(query, "addParents", stringArg(args, "add_parents", ""))
-	queryString(query, "removeParents", stringArg(args, "remove_parents", ""))
+	if len(addParents) == 1 {
+		query.Set("addParents", addParents[0])
+	}
+	if len(removeParents) == 1 {
+		query.Set("removeParents", removeParents[0])
+	}
 	return d.getJSON(ctx, http.MethodPatch, "/drive/v3/files/"+id, query, body)
+}
+
+func driveParentIDs(raw string) []string {
+	parts := strings.Split(raw, ",")
+	parents := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if value := strings.TrimSpace(part); value != "" {
+			parents = append(parents, value)
+		}
+	}
+	return parents
 }
 
 func (d *Dispatcher) driveUpload(ctx context.Context, args map[string]any) (any, error) {

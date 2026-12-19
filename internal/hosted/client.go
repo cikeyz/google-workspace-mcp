@@ -20,6 +20,7 @@ const (
 	JSONRPCVersion         = "2.0"
 	DefaultProtocolVersion = "2026-07-28"
 	maxHostedResponseBytes = 32 << 20
+	maxHostedErrorBytes    = 16 << 10
 	ProtocolVersionHeader  = "MCP-Protocol-Version"
 	SessionIDHeader        = "MCP-Session-Id"
 )
@@ -183,7 +184,9 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 		metadata.Capabilities = &c.Capabilities
 	}
 	if metadata.SessionID == "" {
+		c.mu.Lock()
 		metadata.SessionID = c.SessionID
+		c.mu.Unlock()
 	}
 	requestParams := withMetadata(method, params, metadata)
 	c.mu.Lock()
@@ -213,7 +216,11 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 		return Response{}, &TransportError{Err: err}
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxHostedResponseBytes+1))
+	maxBodyBytes := int64(maxHostedResponseBytes)
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		maxBodyBytes = maxHostedErrorBytes
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxBodyBytes+1))
 	if err != nil {
 		return Response{}, &TransportError{Err: err}
 	}
@@ -221,6 +228,9 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 		return Response{}, &TransportError{Err: fmt.Errorf("hosted MCP response exceeds %d bytes", maxHostedResponseBytes)}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if len(body) > maxHostedErrorBytes {
+			body = append(body[:maxHostedErrorBytes], []byte("... (truncated)")...)
+		}
 		return Response{}, &HTTPError{StatusCode: response.StatusCode, Status: response.Status, Body: strings.TrimSpace(string(body)), RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
 	}
 	body, err = decodeSSE(body, id, response.Header.Get("Content-Type"))
@@ -230,6 +240,11 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 	var result Response
 	if err := json.Unmarshal(body, &result); err != nil {
 		return Response{}, &TransportError{Err: fmt.Errorf("decode hosted MCP response: %w", err)}
+	}
+	if sessionID := strings.TrimSpace(response.Header.Get(SessionIDHeader)); sessionID != "" {
+		c.mu.Lock()
+		c.SessionID = sessionID
+		c.mu.Unlock()
 	}
 	upstreamTool := method
 	if object, ok := requestParams.(map[string]any); ok {

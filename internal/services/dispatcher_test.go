@@ -375,13 +375,105 @@ func TestHostedReadArgsKeepsContractSensitiveReadsLocal(t *testing.T) {
 	}
 }
 
-func TestHostedReadArgsMapsCalendarWindows(t *testing.T) {
-	args, supported := hostedReadArgs("google_calendar_list", "list_events", map[string]any{"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"})
-	if !supported || args["timeMin"] == nil || args["timeMax"] == nil {
-		t.Fatalf("calendar arguments = %#v, supported = %v", args, supported)
+func TestHostedReadArgsKeepsCalendarListContractLocal(t *testing.T) {
+	for _, args := range []map[string]any{
+		{"start": "2026-01-01T00:00:00Z"},
+		{"end": "2026-01-02T00:00:00Z"},
+		{"q": "birthday"},
+		{"calendar_id": "primary"},
+		{"time_zone": "Asia/Manila"},
+	} {
+		if _, supported := hostedReadArgs("google_calendar_list", "list_events", args); supported {
+			t.Fatalf("calendar list arguments must remain local: %#v", args)
+		}
 	}
-	if _, ok := args["start"]; ok {
-		t.Fatalf("legacy start argument leaked: %#v", args)
+}
+
+func TestHostedReadArgsMapsCalendarSearchQuery(t *testing.T) {
+	args, supported := hostedReadArgs("google_calendar_search_events", "search_events", map[string]any{"q": "birthday", "max_results": 5})
+	if !supported || args["query"] != "birthday" || args["pageSize"] != 5 || args["q"] != nil {
+		t.Fatalf("calendar search hosted arguments = %#v, supported = %v", args, supported)
+	}
+	if _, supported := hostedReadArgs("google_calendar_search_events", "search_events", map[string]any{"q": "birthday", "calendar_id": "primary"}); supported {
+		t.Fatal("calendar-scoped searches must remain on local REST")
+	}
+}
+
+func TestHostedReadArgsKeepsPagedRevisionsLocal(t *testing.T) {
+	args, supported := hostedReadArgs("google_drive_revisions", "list_file_revisions", map[string]any{"file_id": "file-1"})
+	if !supported || args["fileId"] != "file-1" {
+		t.Fatalf("revision arguments = %#v, supported = %v", args, supported)
+	}
+	if _, supported := hostedReadArgs("google_drive_revisions", "list_file_revisions", map[string]any{"file_id": "file-1", "max_results": 2}); supported {
+		t.Fatal("paged revisions must remain on local REST")
+	}
+}
+
+func TestHostedReadArgsUsesProductPaginationFields(t *testing.T) {
+	gmail, supported := hostedReadArgs("google_gmail_search_threads", "search_threads", map[string]any{"query": "in:inbox", "max_results": 7})
+	if !supported || gmail["pageSize"] != 7 || gmail["maxResults"] != nil {
+		t.Fatalf("Gmail hosted arguments = %#v, supported = %v", gmail, supported)
+	}
+
+	people, supported := hostedReadArgs("google_people_search_contacts", "search_contacts", map[string]any{"query": "Carl", "max_results": 7})
+	if !supported || people["maxResults"] != 7 || people["pageSize"] != nil {
+		t.Fatalf("People hosted arguments = %#v, supported = %v", people, supported)
+	}
+
+	chat, supported := hostedReadArgs("google_chat_search_conversations", "search_conversations", map[string]any{"query": "project", "max_results": 7, "page_token": "next"})
+	if !supported || chat["spaceNameQuery"] != "project" || chat["pageSize"] != 7 || chat["pageToken"] != "next" || chat["query"] != nil {
+		t.Fatalf("Chat hosted arguments = %#v, supported = %v", chat, supported)
+	}
+}
+
+func TestHostedReadArgsMapsTasksFilter(t *testing.T) {
+	args, supported := hostedReadArgs("google_tasks_list", "list_tasks", map[string]any{
+		"tasklist_id":    "@default",
+		"max_results":    7,
+		"show_completed": false,
+		"show_deleted":   true,
+	})
+	if !supported || args["pageSize"] != 7 || args["tasklistId"] != nil || args["showCompleted"] != nil || args["showDeleted"] != nil {
+		t.Fatalf("Tasks hosted arguments = %#v, supported = %v", args, supported)
+	}
+	filter, ok := args["filter"].(map[string]any)
+	if !ok || filter["taskListId"] != "~default" || filter["state"] != "UNCOMPLETED" || filter["includeDeleted"] != true {
+		t.Fatalf("Tasks hosted filter = %#v", args["filter"])
+	}
+
+	if _, supported := hostedReadArgs("google_tasks_list", "list_tasks", map[string]any{"tasklist_id": "@default", "due_min": "2026-12-20"}); supported {
+		t.Fatal("legacy date bounds must remain on local Tasks REST")
+	}
+
+	task, supported := hostedReadArgs("google_tasks_get", "get_task", map[string]any{"tasklist_id": "@default", "task_id": "task-1"})
+	if !supported || task["taskId"] != "task-1" || task["tasklistId"] != nil {
+		t.Fatalf("Task get hosted arguments = %#v, supported = %v", task, supported)
+	}
+}
+
+func TestHostedReadArgsKeepsCalendarSuggestTimeLocal(t *testing.T) {
+	if _, supported := hostedReadArgs("google_calendar_suggest_time", "suggest_time", map[string]any{
+		"time_min":         "2026-12-20T09:00:00Z",
+		"time_max":         "2026-12-20T13:00:00Z",
+		"duration_minutes": 30,
+	}); supported {
+		t.Fatal("calendar suggest_time must remain on the local REST contract because hosted uses attendee emails")
+	}
+}
+
+func TestUniversalDriveQueryUsesFullTextSyntax(t *testing.T) {
+	if got, want := universalDriveQuery("MCP's\\notes"), `fullText contains 'MCP\'s\\notes'`; got != want {
+		t.Fatalf("universal Drive query = %q, want %q", got, want)
+	}
+}
+
+func TestHostedReadArgsMapsChatConversationID(t *testing.T) {
+	args, supported := hostedReadArgs("google_chat_messages", "list_messages", map[string]any{"space_name": "spaces/abc", "max_results": 3})
+	if !supported || args["conversationId"] != "spaces/abc" || args["spaceName"] != nil || args["pageSize"] != 3 {
+		t.Fatalf("Chat message hosted arguments = %#v, supported = %v", args, supported)
+	}
+	if _, supported := hostedReadArgs("google_chat_members", "list_members", map[string]any{"space_name": "spaces/abc"}); supported {
+		t.Fatal("Chat members must remain on local REST because the hosted endpoint does not publish list_members")
 	}
 }
 
@@ -558,6 +650,47 @@ func TestHostedResultNormalizationAcceptsWorkspaceKeys(t *testing.T) {
 	object := result.(map[string]any)
 	if len(object["items"].([]any)) != 1 || object["has_more"] != true {
 		t.Fatalf("normalized result = %#v", object)
+	}
+}
+
+func TestDriveChangesNormalizationPreservesRestartCursor(t *testing.T) {
+	result := normalizeLegacyResult("google_drive_changes", nil, map[string]any{
+		"changes":           []any{map[string]any{"fileId": "file-1"}},
+		"nextPageToken":     "next-1",
+		"newStartPageToken": "restart-1",
+	})
+	object := result.(map[string]any)
+	if got := object["new_start_page_token"]; got != "restart-1" {
+		t.Fatalf("new_start_page_token = %#v", got)
+	}
+}
+
+func TestDriveHostedResultAddsCanonicalItemAliases(t *testing.T) {
+	result := normalizeLegacyResult("google_drive_search", nil, map[string]any{
+		"files": []any{map[string]any{
+			"id":       "file-1",
+			"title":    "Report",
+			"fileSize": "42",
+			"viewUrl":  "https://drive.google.com/file/d/file-1/view",
+			"parentId": "folder-1",
+		}},
+	})
+	item := result.(map[string]any)["items"].([]any)[0].(map[string]any)
+	for key, want := range map[string]any{
+		"name":        "Report",
+		"size":        "42",
+		"webViewLink": "https://drive.google.com/file/d/file-1/view",
+	} {
+		if got := item[key]; got != want {
+			t.Fatalf("%s = %#v, want %#v", key, got, want)
+		}
+	}
+	parents := item["parents"].([]any)
+	if len(parents) != 1 || parents[0] != "folder-1" {
+		t.Fatalf("parents = %#v", parents)
+	}
+	if item["title"] != "Report" || item["fileSize"] != "42" || item["viewUrl"] == nil {
+		t.Fatalf("hosted fields were not preserved: %#v", item)
 	}
 }
 
