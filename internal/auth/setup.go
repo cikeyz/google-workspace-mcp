@@ -276,7 +276,14 @@ func writePrivateFile(path string, data []byte) error {
 	if err := os.WriteFile(temporary, data, 0o600); err != nil {
 		return err
 	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.Remove(temporary)
+		}
+	}()
 	if err := os.Rename(temporary, path); err == nil {
+		published = true
 		return nil
 	} else if _, statErr := os.Stat(path); statErr != nil {
 		if os.IsNotExist(statErr) {
@@ -284,7 +291,7 @@ func writePrivateFile(path string, data []byte) error {
 		}
 		return fmt.Errorf("inspect existing credential file: %w", statErr)
 	} else {
-		// Windows cannot replace an existing file with Rename. Move the old
+		// If direct publication failed while the target exists, move the old
 		// credential to a same-directory backup first, then restore it if the
 		// new publication fails. Never delete the only valid token.
 		backup := fmt.Sprintf("%s.bak-%d", path, os.Getpid())
@@ -298,6 +305,7 @@ func writePrivateFile(path string, data []byte) error {
 		if removeErr := os.Remove(backup); removeErr != nil {
 			return fmt.Errorf("remove credential backup: %w", removeErr)
 		}
+		published = true
 	}
 	return nil
 }
