@@ -115,3 +115,29 @@ func TestCallNegotiatesWithGoSDKStreamableHandler(t *testing.T) {
 		t.Fatalf("result error = %#v", result.Error)
 	}
 }
+
+func TestCallDecodesCRLFSSEByRequestID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\r\n\r\n"))
+	}))
+	defer server.Close()
+	result, err := NewClient(server.URL).Call(context.Background(), "tools/list", nil, RequestMetadata{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(result.Result) != `{"ok":true}` {
+		t.Fatalf("result = %s", result.Result)
+	}
+}
+
+func TestCallRejectsSSEWithoutMatchingRequestID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}\n\n"))
+	}))
+	defer server.Close()
+	if _, err := NewClient(server.URL).Call(context.Background(), "tools/list", nil, RequestMetadata{}); err == nil {
+		t.Fatal("expected mismatched SSE ID error")
+	}
+}

@@ -265,6 +265,25 @@ func TestHostedQuotaDoesNotFallbackByDefault(t *testing.T) {
 	}
 }
 
+func TestHostedReadArgsRejectsLegacyOnlyArguments(t *testing.T) {
+	if _, supported := hostedReadArgs("google_drive_get", "get_file_metadata", map[string]any{"file_id": "file-1", "full": true}); supported {
+		t.Fatal("legacy-only full argument was sent to hosted Drive metadata")
+	}
+	if args, supported := hostedReadArgs("google_drive_get", "get_file_metadata", map[string]any{"file_id": "file-1"}); !supported || args["fileId"] != "file-1" {
+		t.Fatalf("safe hosted arguments = %#v, supported = %v", args, supported)
+	}
+}
+
+func TestHostedReadArgsMapsCalendarWindows(t *testing.T) {
+	args, supported := hostedReadArgs("google_calendar_list", "list_events", map[string]any{"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00Z"})
+	if !supported || args["timeMin"] == nil || args["timeMax"] == nil {
+		t.Fatalf("calendar arguments = %#v, supported = %v", args, supported)
+	}
+	if _, ok := args["start"]; ok {
+		t.Fatalf("legacy start argument leaked: %#v", args)
+	}
+}
+
 func TestResourceNamesKeepGooglePathSegments(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/people/c123" {

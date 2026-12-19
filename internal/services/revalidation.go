@@ -126,8 +126,6 @@ func revalidationGetter(tool string, args map[string]any) (string, map[string]an
 		return "google_sheets_metadata", map[string]any{"spreadsheet_id": args["spreadsheet_id"]}, []string{"Spreadsheet metadata unchanged"}
 	case tool == "google_slides_update" && stringArg(args, "presentation_id", "") != "":
 		return "google_slides_get", map[string]any{"presentation_id": args["presentation_id"]}, []string{"Presentation unchanged"}
-	case tool == "google_chat_send" && stringArg(args, "space_name", "") != "":
-		return "google_chat_messages", map[string]any{"space_name": args["space_name"], "max_results": 100}, []string{"Chat message history unchanged"}
 	case tool == "google_drive_share" && stringArg(args, "file_id", "") != "":
 		return "google_drive_permissions", map[string]any{"file_id": args["file_id"]}, []string{"Drive permissions unchanged"}
 	case strings.HasPrefix(tool, "google_calendar_") && stringArg(args, "event_id", "") != "":
@@ -166,7 +164,7 @@ func (d *Dispatcher) captureSnapshot(ctx context.Context, getter string, args ma
 	if !ok {
 		return resourceSnapshot{}, errors.New("read returned a non-object resource")
 	}
-	return snapshotFrom(object), nil
+	return snapshotFrom(getter, object), nil
 }
 
 func (d *Dispatcher) verifySnapshot(ctx context.Context, getter string, args map[string]any, expected resourceSnapshot) error {
@@ -180,8 +178,8 @@ func (d *Dispatcher) verifySnapshot(ctx context.Context, getter string, args map
 	return nil
 }
 
-func snapshotFrom(object map[string]any) resourceSnapshot {
-	data, _ := json.Marshal(object)
+func snapshotFrom(getter string, object map[string]any) resourceSnapshot {
+	data, _ := json.Marshal(snapshotDigestInput(getter, object))
 	digest := sha256.Sum256(data)
 	return resourceSnapshot{
 		ID:          stringArg(object, "id", stringArg(object, "resourceName", "")),
@@ -195,6 +193,35 @@ func snapshotFrom(object map[string]any) resourceSnapshot {
 		Parents:     stringSlice(object["parents"]),
 		LabelIDs:    stringSlice(object["labelIds"]),
 		ContentHash: hex.EncodeToString(digest[:]),
+	}
+}
+
+func snapshotDigestInput(getter string, object map[string]any) any {
+	switch getter {
+	case "google_drive_get":
+		return map[string]any{
+			"id":           object["id"],
+			"version":      object["version"],
+			"modifiedTime": object["modifiedTime"],
+			"mimeType":     object["mimeType"],
+			"parents":      stringSlice(object["parents"]),
+			"trashed":      object["trashed"],
+		}
+	case "google_drive_permissions":
+		permissions := make([]map[string]any, 0)
+		if raw, ok := object["permissions"].([]any); ok {
+			for _, item := range raw {
+				if permission, ok := item.(map[string]any); ok {
+					permissions = append(permissions, permission)
+				}
+			}
+		}
+		sort.SliceStable(permissions, func(i, j int) bool {
+			return stringValue(permissions[i]["id"]) < stringValue(permissions[j]["id"])
+		})
+		return map[string]any{"permissions": permissions}
+	default:
+		return object
 	}
 }
 

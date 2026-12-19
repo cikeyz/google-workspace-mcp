@@ -89,6 +89,7 @@ func (d *Dispatcher) gmailSearch(ctx context.Context, args map[string]any) (any,
 	rawMessages, _ := listed["messages"].([]any)
 	full := boolArg(args, "full", false)
 	items := make([]any, len(rawMessages))
+	fetchErrors := make([]map[string]any, len(rawMessages))
 	sem := make(chan struct{}, 5)
 	var wait sync.WaitGroup
 	for index, raw := range rawMessages {
@@ -106,6 +107,7 @@ func (d *Dispatcher) gmailSearch(ctx context.Context, args map[string]any) (any,
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
+				fetchErrors[index] = map[string]any{"id": id, "error": ctx.Err().Error()}
 				return
 			}
 			defer func() { <-sem }()
@@ -124,6 +126,7 @@ func (d *Dispatcher) gmailSearch(ctx context.Context, args map[string]any) (any,
 			}
 			metadata, fetchErr := d.getAt(ctx, "https://gmail.googleapis.com", "/gmail/v1/users/me/messages/"+url.PathEscape(id), metadataQuery)
 			if fetchErr != nil {
+				fetchErrors[index] = map[string]any{"id": id, "error": fetchErr.Error()}
 				return
 			}
 			item := map[string]any{
@@ -142,19 +145,30 @@ func (d *Dispatcher) gmailSearch(ctx context.Context, args map[string]any) (any,
 	}
 	wait.Wait()
 	filtered := make([]any, 0, len(items))
+	failed := make([]any, 0)
 	for _, item := range items {
 		if item != nil {
 			filtered = append(filtered, item)
 		}
 	}
+	for _, item := range fetchErrors {
+		if item != nil {
+			failed = append(failed, item)
+		}
+	}
 	token := stringArg(listed, "nextPageToken", "")
-	return map[string]any{
+	result := map[string]any{
 		"items":                filtered,
 		"next_page_token":      token,
 		"has_more":             token != "",
 		"result_count":         len(filtered),
 		"result_size_estimate": listed["resultSizeEstimate"],
-	}, nil
+	}
+	if len(failed) > 0 {
+		result["partial"] = true
+		result["errors"] = failed
+	}
+	return result, nil
 }
 
 func (d *Dispatcher) gmailGet(ctx context.Context, args map[string]any) (any, error) {
