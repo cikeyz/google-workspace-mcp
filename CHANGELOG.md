@@ -1,6 +1,6 @@
-# Changelog
+# Google Workspace MCP changelog
 
-## v3.1.1 (2026-12-21) - Blind benchmark remediation
+## Google Workspace MCP v3.1.1 (2026-12-21) - Blind benchmark remediation
 
 - Routed Drive page-size-one searches through local REST to avoid the observed
   hosted cursor repetition defect.
@@ -15,7 +15,7 @@
 - Added the final blind agent-effectiveness report and regression coverage for
   these contracts.
 
-## v3.1.0 (2026-12-21) - Agent-first safety and performance hardening
+## Google Workspace MCP v3.1.0 (2026-12-21) - Agent-first safety and performance hardening
 
 - Added agent-first execution controls without removing compatibility tools.
   Manifest and hosted calls now enforce runtime schemas, return stable
@@ -69,7 +69,11 @@
   settings, Chat spaces and memberships, Chat space settings, and
   `userinfo.email`.
 
-## v3.0.0 (2026-12-19) - native Go runtime
+## Google Workspace MCP v3.0.1 (2026-12-20) - Go security baseline and hosted routing
+
+Prepared patch history for the Go 1.27.5 security baseline and hosted routing hardening. The work was superseded by v3.1.0 before a standalone v3.0.1 tag was created. See [the retained release note](docs/releases/v3.0.1.md).
+
+## Google Workspace MCP v3.0.0 (2026-12-19) - native Go runtime
 
 See the [curated release notes](docs/releases/v3.0.0.md) for the migration,
 transport, fallback, validation, and artifact details.
@@ -82,7 +86,7 @@ transport, fallback, validation, and artifact details.
 - Added a pull request template with traceability, safety, and Go validation
   requirements.
 
-## v2.6.0 (2026-11-22) — Drive v3 hardening and timestamp metadata
+## Google Workspace MCP v2.6.0 (2026-11-22) - Drive v3 hardening and timestamp metadata
 
 **BREAKING (Drive-only):** `google_drive_share` no longer permits public link
 sharing merely because `email` is empty. To intentionally create an
@@ -140,7 +144,7 @@ must migrate. No tools removed, no new OAuth scopes: now 90 tools + 4 prompts (1
 - Rollback: pin the `v2.5` tag and restart the MCP host. Existing staged
   operations are per-process and will be discarded on restart.
 
-## v2.5.0 (2026-09-07) — Efficiency: parallel fan-outs, keep-alive, tighter reads
+## Google Workspace MCP v2.5.0 (2026-09-07) - Efficiency: parallel fan-outs, keep-alive, tighter reads
 
 Non-breaking: no new tools, no signature changes, no new scopes. Same 73 tools
 + 4 prompts, measurably less waiting.
@@ -169,7 +173,7 @@ Non-breaking: no new tools, no signature changes, no new scopes. Same 73 tools
   except the pre-existing docs_read fixture gap.
 - Rollback: pin the v2.4 tag and restart the host.
 
-## v2.4.0 (2026-09-07) — Docs/Slides staged writers
+## Google Workspace MCP v2.4.0 (2026-09-07) - Docs/Slides staged writers
 
 Non-breaking: 2 new tools (71 to 73), no signature removals. No new scopes,
 no re-auth.
@@ -198,7 +202,7 @@ no re-auth.
   Resources primitive, directory search.
 - Rollback: pin the v2.3 tag and restart the host.
 
-## v2.3.0 (2026-09-06) — First-party parity + MCP SDK 2.x
+## Google Workspace MCP v2.3.0 (2026-09-06) - First-party parity + MCP SDK 2.x
 
 Non-breaking: 17 new tools (54 to 71) + 4 prompts, no signature removals.
 Existing callers keep working; `google_chat_send` gains an optional
@@ -236,7 +240,7 @@ Existing callers keep working; `google_chat_send` gains an optional
   trash/share/permissions/patch are the product.
 - Rollback: pin the v2.2 tag and restart the host.
 
-## v2.2.0 (2026-09-06) — Python 3.14 baseline
+## Google Workspace MCP v2.2.0 (2026-09-06) - Python 3.14 baseline
 
 Non-breaking. Documented and CI-tested baseline moves from 3.11 to 3.14
 (floor stays 3.11+, no ceiling). Zero runtime code changes: the codebase
@@ -253,7 +257,7 @@ on 3.14.7 and `py_compile` on 3.11.15.
 - New `.python-version` pins 3.14 for contributors and `uv`/`pyenv`.
 - Rollback: re-pin to the v2.1 requirements and delete `.python-version`.
 
-## v2.1.0 (2026-09-06) — BREAKING list envelopes
+## Google Workspace MCP v2.1.0 (2026-09-06) - BREAKING list envelopes
 
 All 10 list tools return `{items, next_page_token, has_more, result_count}` instead of
 bare arrays (plus `result_size_estimate` on Gmail, `total_items` on People). New
@@ -278,6 +282,6 @@ Performance: process-level credential plus discovery-doc caches, Gmail batch fan
 Safety surface: `title` plus readOnly/destructive/idempotent/openWorld annotations on all tools, server instructions.
 Security: atomic owner-only credential writes, locked refresh, `revoke()` covers refresh tokens, PKCE pending TTL plus cleanup, auth-code via stdin/file, redacted audit events (stage/cancel/failures now logged), state dir locked to the user.
 
-## v1 (2026-09-06)
+## Google Workspace MCP v1 (2026-09-06)
 
 Initial public release. 41 tools across Gmail, Drive, Docs, Sheets, Slides, Forms, Calendar, People, Tasks, Chat, Meet, plus auth status and staged-write controls. Full-payload reads, staged-write protocol with revalidation, per-process state home via `GOOGLE_WORKSPACE_HOME`.
