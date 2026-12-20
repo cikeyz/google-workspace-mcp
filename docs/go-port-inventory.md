@@ -4,7 +4,7 @@ This document records the Go compatibility surface, the documented GA hosted Goo
 
 ## Source Baseline
 
-- Release: `3.1.0`
+- Release: `3.1.1`
 - Runtime: Go 1.27.5, server name `google-workspace`
 - Source of truth: `internal/registry/manifest.json`
 - Machine-readable manifest: `internal/registry/manifest.json` (schema `1.0.0`)

@@ -47,3 +47,21 @@ func TestInputSchemaOmitsUnknownArrayItems(t *testing.T) {
 		t.Fatalf("known item type = %#v", got)
 	}
 }
+
+func TestInputSchemaAdvertisesMutationIdempotencyKey(t *testing.T) {
+	schema := InputSchema(LegacyTool{Mutability: "write", Parameters: []ParameterSpec{{Name: "name", Type: "str"}}})
+	properties := schema["properties"].(map[string]any)
+	key, ok := properties["idempotency_key"].(map[string]any)
+	if !ok || key["type"] != "string" || key["maxLength"] != 200 {
+		t.Fatalf("idempotency_key schema = %#v", properties["idempotency_key"])
+	}
+}
+
+func TestInputSchemaAddsToolSpecificDriveDescriptions(t *testing.T) {
+	schema := InputSchema(LegacyTool{Name: "google_drive_upload", Mutability: "write", Parameters: []ParameterSpec{{Name: "source", Type: "str"}}})
+	properties := schema["properties"].(map[string]any)
+	description := properties["source"].(map[string]any)["description"]
+	if description != "Local filesystem path to the file. The daemon reads this path only when the staged mutation is committed." {
+		t.Fatalf("source description = %#v", description)
+	}
+}

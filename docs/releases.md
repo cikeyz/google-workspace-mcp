@@ -1,12 +1,13 @@
 # Release process
 
 The repository uses semantic version tags. The current release line is
-`v3.1.0`.
+`v3.1.1`.
 
 ## Release history
 
 | Version | Development date | Milestone | Source | Artifacts |
 |---|---|---|---|---|
+| [v3.1.1](releases/v3.1.1.md) | 2026-12-21 | Blind benchmark remediation, idempotency discoverability, stateless staged-list hardening, and Drive pagination safety | `v3.1.1` | Windows, Linux, and macOS archives with SHA-256 files |
 | [v3.1.0](releases/v3.1.0.md) | 2026-12-21 | Agent-first safety, durable staged writes, Drive integrity, and telemetry | `v3.1.0` | Windows, Linux, and macOS archives with SHA-256 files |
 | [v3.0.0](releases/v3.0.0.md) | 2026-12-19 | Native Go runtime, dual local transports, hosted MCP routing, and local REST fallback | `v3.0.0` (`f17e80f`) | Windows, Linux, and macOS archives with SHA-256 files (published 2026-12-19) |
 
@@ -31,8 +32,8 @@ injects the tag version into the binary with `-ldflags`.
    commit and push the tag.
 
 ```powershell
-git tag -a v3.1.0 -m "Release v3.1.0"
-git push origin v3.1.0
+git tag -a v3.1.1 -m "Release v3.1.1"
+git push origin v3.1.1
 ```
 
 The tag workflow builds these targets:
@@ -52,12 +53,12 @@ After the workflow completes, verify the release page, each checksum, and the
 version command from one downloaded asset.
 
 ```powershell
-$archive = ".\google-workspace-v3.1.0-windows-amd64.zip"
-$expected = (Get-Content ".\google-workspace-v3.1.0-windows-amd64.sha256").Split()[0]
+$archive = ".\google-workspace-v3.1.1-windows-amd64.zip"
+$expected = (Get-Content ".\google-workspace-v3.1.1-windows-amd64.sha256").Split()[0]
 $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actual -ne $expected) { throw "Checksum mismatch" }
-Expand-Archive $archive -DestinationPath .\google-workspace-v3.1.0-windows-amd64
-.\google-workspace-v3.1.0-windows-amd64\google-workspace.exe version
+Expand-Archive $archive -DestinationPath .\google-workspace-v3.1.1-windows-amd64
+.\google-workspace-v3.1.1-windows-amd64\google-workspace.exe version
 ```
 
-The expected version is the tag without its leading `v`, such as `3.1.0`.
+The expected version is the tag without its leading `v`, such as `3.1.1`.

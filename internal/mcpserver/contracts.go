@@ -123,6 +123,8 @@ func classifyToolError(operation string, err error) toolErrorEnvelope {
 		envelope.Code = toolErrorApprovalRequired
 	case strings.Contains(lower, "deprecated field"), strings.Contains(lower, "invalid arguments"), strings.Contains(lower, "request parameters are required"), strings.Contains(lower, "unknown field"), strings.Contains(lower, "expected "), strings.Contains(lower, " is required"), strings.Contains(lower, "must be "), strings.Contains(lower, "maximum is"), strings.Contains(lower, "duplicated in the batch"):
 		envelope.Code = toolErrorInvalidArgument
+	case strings.Contains(lower, "unknown workspace tool"), strings.Contains(lower, "batch supports known read-only tools only"):
+		envelope.Code = toolErrorInvalidArgument
 	case strings.Contains(lower, "not found") && !strings.Contains(lower, "method not found"):
 		envelope.Code = toolErrorNotFound
 	case strings.Contains(lower, "belongs to a different owner") || strings.Contains(lower, "permission denied") || strings.Contains(lower, "forbidden") || strings.Contains(lower, "unauthorized"):

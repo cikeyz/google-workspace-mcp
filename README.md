@@ -6,7 +6,7 @@
 
 <p align="center">
   <img alt="Go 1.27.5" src="https://img.shields.io/badge/go-1.27.5-00ADD8.svg?logo=go&logoColor=white">
-  <img alt="Version" src="https://img.shields.io/badge/version-v3.1.0-blue.svg?logo=git&logoColor=white">
+  <img alt="Version" src="https://img.shields.io/badge/version-v3.1.1-blue.svg?logo=git&logoColor=white">
   <a href="https://deepwiki.com/cikeyz/google-workspace-mcp"><img alt="Ask DeepWiki" src="https://deepwiki.com/badge.svg"></a>
 </p>
 
@@ -31,7 +31,7 @@
 </p>
 
 > [!NOTE]
-> v3.1.0 is the current native Go release. It removes the retired Python deployment,
+> v3.1.1 is the current native Go release. It removes the retired Python deployment,
 > keeps the existing Workspace tool names, and adds Streamable HTTP daemon and
 > stdio shim transports for local and VPS use.
 >
@@ -238,7 +238,7 @@ Testing-mode OAuth clients need weekly re-consent unless the app is verified.
 | `triage_inbox`, `prep_meeting_brief`, `summarize_thread`, `find_anything` (prompts) | Guided workflows | per-prompt args |
 | `google_meet_create_space` (staged), `google_meet_get_space` | Meetings | `config`, `space_name` |
 | `google_auth_status` | Auth health | none |
-| `google_write_commit`, `google_write_cancel`, `google_write_list_staged`, `google_write_approve` | Apply, review, or approve staged writes | `operation_id` |
+| `google_write_commit`, `google_write_cancel`, `google_write_list_staged`, `google_write_approve` | Apply, review, or approve staged writes | `operation_id`; staged mutations also accept `idempotency_key` |
 
 ## Staged-write example
 
@@ -270,8 +270,9 @@ while page["has_more"]:
 Empty results are `{"items": [], "has_more": false}`, never an error.
 
 Pass cursors back verbatim. The server rejects malformed page tokens, invalid
-page sizes, and a repeated next-page token so a client cannot loop over the same
-page indefinitely. Calendar event pages default to now through the next seven
+page sizes, and repeated cursor responses. Drive searches with `max_results=1`
+use the local REST path to avoid a hosted cursor edge case that can repeat an
+item with a new token. Calendar event pages default to now through the next seven
 days. Calendar searches default to the previous 30 days through the next 90
 days and require a non-empty `q`.
 
@@ -360,7 +361,7 @@ an authenticated state home and should be run against an isolated fixture.
 
 ## Releases
 
-The current release is [v3.1.0](docs/releases/v3.1.0.md). It is a breaking
+The current release is [v3.1.1](docs/releases/v3.1.1.md). It is a breaking
 runtime release because the supported implementation is now the Go binary. The
 public tool names, OAuth state layout, and staged-write
 contract remain compatible. Stdio remains available, and Streamable HTTP is

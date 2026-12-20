@@ -143,7 +143,7 @@ func addStagingTools(server *Server) {
 	mcp.AddTool(server.MCP, &mcp.Tool{
 		Name:        "google_write_list_staged",
 		Title:       "List Staged Writes",
-		Description: "List all staged Google Workspace writes in review order. Expired operations are removed.",
+		Description: "List staged Google Workspace writes belonging to this MCP caller in review order. Unbound stateless callers receive an empty list to avoid exposing another caller's pending mutations.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPointer(false)},
 		OutputSchema: map[string]any{
 			"$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -152,7 +152,11 @@ func addStagingTools(server *Server) {
 		},
 	}, func(_ context.Context, request *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, []staging.ListedOperation, error) {
 		server.Staged.AuditToolCall("google_write_list_staged", "staging", "listed", true)
-		return nil, server.Staged.List(requestOwner(request)).Operations, nil
+		owner := requestOwner(request)
+		if owner == "" {
+			return nil, []staging.ListedOperation{}, nil
+		}
+		return nil, server.Staged.List(owner).Operations, nil
 	})
 
 	mcp.AddTool(server.MCP, &mcp.Tool{

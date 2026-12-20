@@ -15,8 +15,8 @@ func TestLoadAndExpectedCounts(t *testing.T) {
 	if m.Source.RuntimeVersion != "go-1.27.5" {
 		t.Fatalf("runtime_version = %q, want %q", m.Source.RuntimeVersion, "go-1.27.5")
 	}
-	if m.Source.ReleaseVersion != "3.1.0" {
-		t.Fatalf("release_version = %q, want %q", m.Source.ReleaseVersion, "3.1.0")
+	if m.Source.ReleaseVersion != "3.1.1" {
+		t.Fatalf("release_version = %q, want %q", m.Source.ReleaseVersion, "3.1.1")
 	}
 	if m.Counts.LegacyTools != 90 {
 		t.Fatalf("legacy_tools = %d, want 90", m.Counts.LegacyTools)

@@ -557,6 +557,22 @@ func TestOwnerIsolationFiltersAndControls(t *testing.T) {
 	}
 }
 
+func TestOwnerlessOperationCannotBeControlledByBoundCaller(t *testing.T) {
+	m := New(time.Hour, 4)
+	if _, err := m.Stage(Operation{ID: "ownerless-op", Tool: "write"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.List("alice").Operations; len(got) != 0 {
+		t.Fatalf("bound caller listed ownerless operation = %#v", got)
+	}
+	if _, err := m.CancelAs("ownerless-op", "alice"); !errors.Is(err, ErrOwner) {
+		t.Fatalf("bound caller cancelled ownerless operation = %v", err)
+	}
+	if _, err := m.Approve("ownerless-op", "alice"); !errors.Is(err, ErrOwner) {
+		t.Fatalf("bound caller approved ownerless operation = %v", err)
+	}
+}
+
 func TestOwnerScopedIdempotencySurvivesRestart(t *testing.T) {
 	dir := t.TempDir()
 	audit := filepath.Join(dir, "audit.jsonl")

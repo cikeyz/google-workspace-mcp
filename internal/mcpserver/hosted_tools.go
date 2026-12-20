@@ -137,6 +137,11 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 		return toolErrorFor(capability.ProposedName, fmt.Errorf("%s: invalid arguments: %w", capability.ProposedName, err)), nil
 	}
 	if capability.Mutability == "write" {
+		idempotencyKey, idempotencyErr := mutationIdempotencyKey(request, arguments)
+		if idempotencyErr != nil {
+			server.Staged.AuditToolCall(capability.ProposedName, "validation", "invalid_arguments", false)
+			return toolErrorFor(capability.ProposedName, idempotencyErr), nil
+		}
 		acknowledged, _ := arguments["destructive_acknowledged"].(bool)
 		if !acknowledged {
 			server.Staged.AuditToolCall(capability.ProposedName, "validation", "approval_required", false)
@@ -148,7 +153,7 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 		}
 		applyArguments := make(map[string]any, len(arguments))
 		for key, value := range arguments {
-			if key != "destructive_acknowledged" {
+			if key != "destructive_acknowledged" && key != "idempotency_key" {
 				applyArguments[key] = value
 			}
 		}
@@ -162,7 +167,7 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 			Checks:         []string{"hosted capability is staged before commit", "hosted commit response must be unambiguous"},
 			Risk:           "high",
 			Owner:          requestOwner(request),
-			IdempotencyKey: requestMetadataString(request, "idempotency_key"),
+			IdempotencyKey: idempotencyKey,
 			Apply:          apply,
 		})
 		if err != nil {
@@ -201,6 +206,12 @@ func addHostedWriteAcknowledgement(schema map[string]any) map[string]any {
 		"type":        "boolean",
 		"description": "Explicitly confirm this staged hosted mutation.",
 		"default":     false,
+	}
+	properties["idempotency_key"] = map[string]any{
+		"type":        "string",
+		"description": "Optional caller-supplied key for safe mutation retries. Reusing a key for the same caller returns a duplicate error instead of staging a second mutation.",
+		"minLength":   1,
+		"maxLength":   200,
 	}
 	return result
 }

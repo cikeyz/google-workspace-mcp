@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -212,16 +215,26 @@ func daemonAuthHandler(next http.Handler, token string) http.Handler {
 	if strings.TrimSpace(token) == "" {
 		return next
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authorization := strings.TrimSpace(r.Header.Get("Authorization"))
-		provided := strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer "))
-		if !strings.HasPrefix(authorization, "Bearer ") || subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="google-workspace-mcp"`)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
+	// Use the SDK middleware so authenticated stateless calls carry a
+	// RequestExtra.TokenInfo into tool handlers. The daemon is intentionally
+	// single-user, so the principal is a non-reversible hash of the bearer
+	// credential. Rotation therefore invalidates access to the prior caller's
+	// staged operations without logging or exposing the credential itself.
+	principal := daemonTokenPrincipal(token)
+	verifier := func(_ context.Context, provided string, _ *http.Request) (*sdkauth.TokenInfo, error) {
+		if len(provided) != len(token) || subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
+			return nil, sdkauth.ErrInvalidToken
 		}
-		next.ServeHTTP(w, r)
-	})
+		return &sdkauth.TokenInfo{UserID: principal}, nil
+	}
+	return sdkauth.RequireBearerToken(verifier, &sdkauth.RequireBearerTokenOptions{
+		AllowMissingExpiration: true,
+	})(next)
+}
+
+func daemonTokenPrincipal(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return "daemon:" + hex.EncodeToString(digest[:])
 }
 
 // RunStdioShim forwards newline-delimited JSON-RPC messages to a running

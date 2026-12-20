@@ -55,6 +55,13 @@ func TestToolErrorClassifiesBatchLimitAsInvalidArgument(t *testing.T) {
 	}
 }
 
+func TestToolErrorClassifiesBatchUnknownToolAsInvalidArgument(t *testing.T) {
+	envelope := classifyToolError("google_workspace_batch_read", errors.New("unknown Workspace tool google_drive_create_folder; batch supports known read-only tools only"))
+	if envelope.Code != "INVALID_ARGUMENT" || envelope.Retryable {
+		t.Fatalf("envelope = %#v", envelope)
+	}
+}
+
 func TestToolErrorUsesStableTypedCodes(t *testing.T) {
 	tests := []struct {
 		name      string

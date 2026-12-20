@@ -5,6 +5,12 @@ This record covers the agent-first hardening pass against baseline commit
 binary with synthetic OAuth files in a disposable state directory. No Google
 account or live Workspace resource was touched.
 
+The final authenticated blind comparison across Antigravity, OpenCode, Codex,
+and Claude Code is recorded in
+[`agent-evaluation-final-2026-12-21.md`](agent-evaluation-final-2026-12-21.md).
+The v3.1.1 patch addresses the confirmed pagination, stateless staged-list,
+idempotency schema, batch error, and Drive description findings from that run.
+
 ## Baseline and current behavior
 
 The baseline had no bounded read batch, runtime JSON Schema enforcement,

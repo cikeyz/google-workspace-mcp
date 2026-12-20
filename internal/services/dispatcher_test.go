@@ -93,6 +93,18 @@ func TestPaginationRejectsRepeatedPageTokenFromREST(t *testing.T) {
 	}
 }
 
+func TestDriveSearchPageSizeOneUsesRESTPaginationPath(t *testing.T) {
+	if !preferLocalDrivePagination("google_drive_search", map[string]any{"max_results": 1}) {
+		t.Fatal("page size one must use the REST pagination path")
+	}
+	if preferLocalDrivePagination("google_drive_search", map[string]any{"max_results": 2}) {
+		t.Fatal("page size two should retain the hosted path")
+	}
+	if preferLocalDrivePagination("google_drive_recent", map[string]any{"max_results": 1}) {
+		t.Fatal("the narrow workaround must not affect other list tools")
+	}
+}
+
 func TestCalendarListUsesBoundedDocumentedDefaults(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("maxResults"); got != "25" {

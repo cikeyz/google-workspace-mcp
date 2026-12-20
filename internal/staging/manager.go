@@ -119,6 +119,8 @@ type StageEnvelope struct {
 	Staged           bool          `json:"staged"`
 	OperationID      string        `json:"operation_id"`
 	Tool             string        `json:"tool"`
+	IdempotencyKey   string        `json:"idempotency_key,omitempty"`
+	State            string        `json:"state"`
 	Checks           []string      `json:"checks,omitempty"`
 	Preview          any           `json:"preview,omitempty"`
 	Approval         ApprovalState `json:"approval,omitempty"`
@@ -129,15 +131,17 @@ type StageEnvelope struct {
 // ListedOperation is the review-safe subset of an operation. Arguments and
 // apply callbacks are intentionally omitted from list results.
 type ListedOperation struct {
-	OperationID string        `json:"operation_id"`
-	Tool        string        `json:"tool"`
-	Preview     any           `json:"preview,omitempty"`
-	Checks      []string      `json:"checks,omitempty"`
-	StagedAt    time.Time     `json:"staged_at"`
-	Failed      bool          `json:"failed,omitempty"`
-	Unknown     bool          `json:"unknown,omitempty"`
-	LastError   string        `json:"last_error,omitempty"`
-	Approval    ApprovalState `json:"approval,omitempty"`
+	OperationID    string        `json:"operation_id"`
+	Tool           string        `json:"tool"`
+	IdempotencyKey string        `json:"idempotency_key,omitempty"`
+	State          string        `json:"state"`
+	Preview        any           `json:"preview,omitempty"`
+	Checks         []string      `json:"checks,omitempty"`
+	StagedAt       time.Time     `json:"staged_at"`
+	Failed         bool          `json:"failed,omitempty"`
+	Unknown        bool          `json:"unknown,omitempty"`
+	LastError      string        `json:"last_error,omitempty"`
+	Approval       ApprovalState `json:"approval,omitempty"`
 }
 
 type ListEnvelope struct {
@@ -145,9 +149,11 @@ type ListEnvelope struct {
 }
 
 type CancelEnvelope struct {
-	Cancelled   bool   `json:"cancelled"`
-	OperationID string `json:"operation_id"`
-	Tool        string `json:"tool,omitempty"`
+	Cancelled      bool   `json:"cancelled"`
+	OperationID    string `json:"operation_id"`
+	Tool           string `json:"tool,omitempty"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	State          string `json:"state"`
 }
 
 type CommitEnvelope struct {
@@ -155,6 +161,8 @@ type CommitEnvelope struct {
 	Unsupported      bool   `json:"unsupported,omitempty"`
 	OperationID      string `json:"operation_id"`
 	Tool             string `json:"tool,omitempty"`
+	IdempotencyKey   string `json:"idempotency_key,omitempty"`
+	State            string `json:"state"`
 	Result           any    `json:"result,omitempty"`
 	Error            string `json:"error,omitempty"`
 	ApprovalRequired bool   `json:"approval_required,omitempty"`
@@ -331,8 +339,8 @@ func (m *Manager) Stage(op Operation) (StageEnvelope, error) {
 }
 
 // List returns review-safe operations. Supplying an owner filters the result
-// to operations bound to that owner. An omitted owner preserves the legacy
-// single-user behavior and returns all operations, including ownerless ones.
+// to operations bound to that owner. An omitted owner retains the legacy
+// single-user behavior and returns only ownerless operations.
 func (m *Manager) List(owners ...string) ListEnvelope {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -351,15 +359,17 @@ func (m *Manager) List(owners ...string) ListEnvelope {
 			continue
 		}
 		result = append(result, ListedOperation{
-			OperationID: op.ID,
-			Tool:        op.Tool,
-			Preview:     cloneValue(op.Preview),
-			Checks:      append([]string(nil), op.Checks...),
-			StagedAt:    op.StagedAt,
-			Failed:      op.Failed,
-			Unknown:     op.Unknown,
-			LastError:   op.LastError,
-			Approval:    op.Approval,
+			OperationID:    op.ID,
+			Tool:           op.Tool,
+			IdempotencyKey: op.IdempotencyKey,
+			State:          operationState(op),
+			Preview:        cloneValue(op.Preview),
+			Checks:         append([]string(nil), op.Checks...),
+			StagedAt:       op.StagedAt,
+			Failed:         op.Failed,
+			Unknown:        op.Unknown,
+			LastError:      op.LastError,
+			Approval:       op.Approval,
 		})
 	}
 	return ListEnvelope{Operations: result}
@@ -391,7 +401,7 @@ func (m *Manager) CancelAs(id, owner string) (CancelEnvelope, error) {
 		return CancelEnvelope{}, fmt.Errorf("persist cancellation: %w", err)
 	}
 	_ = m.auditEvent("write_cancelled", map[string]any{"operation_id": op.ID, "tool": op.Tool})
-	return CancelEnvelope{Cancelled: true, OperationID: id, Tool: op.Tool}, nil
+	return CancelEnvelope{Cancelled: true, OperationID: id, Tool: op.Tool, IdempotencyKey: op.IdempotencyKey, State: "cancelled"}, nil
 }
 
 func (m *Manager) Approve(id, owner string) (StageEnvelope, error) {
@@ -422,9 +432,9 @@ func (m *Manager) Commit(ctx context.Context, id string) (CommitEnvelope, error)
 	return m.CommitAs(ctx, id, "")
 }
 
-// CommitAs applies an operation for a caller identity. Empty owner retains the
-// legacy single-user behavior. Approval policy is evaluated before any remote
-// mutation.
+// CommitAs applies an operation for a caller identity. An empty owner can only
+// control an ownerless operation. Approval policy is evaluated before any
+// remote mutation.
 func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelope, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -442,33 +452,47 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 		m.mu.Unlock()
 		return CommitEnvelope{}, ErrNotFound
 	}
+	commitBase := func(state string) CommitEnvelope {
+		return CommitEnvelope{OperationID: id, Tool: op.Tool, IdempotencyKey: op.IdempotencyKey, State: state}
+	}
 	if m.committing == nil {
 		m.committing = make(map[string]bool)
 	}
 	if m.committing[id] {
 		m.mu.Unlock()
-		return CommitEnvelope{}, ErrInProgress
+		result := commitBase("committing")
+		result.Error = ErrInProgress.Error()
+		return result, ErrInProgress
 	}
 	if !sameOwner(op.Owner, owner) {
 		m.mu.Unlock()
-		return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: ErrOwner.Error()}, nil
+		result := commitBase(operationState(op))
+		result.Error = ErrOwner.Error()
+		return result, nil
 	}
 	if op.Approval == ApprovalPending {
 		m.mu.Unlock()
-		return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "approval required before commit", ApprovalRequired: true, NextStep: approvalNextStep(op)}, nil
+		result := commitBase("pending")
+		result.Error = "approval required before commit"
+		result.ApprovalRequired = true
+		result.NextStep = approvalNextStep(op)
+		return result, nil
 	}
 	if op.Failed {
 		message := "previous commit failed; inspect the recorded error and cancel or re-stage before trying again"
 		if op.Unknown {
 			message = "remote mutation outcome is unknown; inspect the recorded error before canceling or re-staging"
 		}
-		result := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: message, UnknownOutcome: op.Unknown}
+		result := commitBase(operationState(op))
+		result.Error = message
+		result.UnknownOutcome = op.Unknown
 		m.audit(result)
 		m.mu.Unlock()
 		return result, nil
 	}
 	if cronWritesBlocked() {
-		result := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "writes are disabled for cron sessions"}
+		result := commitBase(operationState(op))
+		result.Error = "writes are disabled for cron sessions"
 		m.audit(result)
 		m.mu.Unlock()
 		return result, nil
@@ -482,14 +506,17 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 			m.mu.Lock()
 			delete(m.committing, id)
 			m.mu.Unlock()
-			return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "commit audit unavailable: " + err.Error()}, nil
+			result := commitBase(operationState(op))
+			result.Error = "commit audit unavailable: " + err.Error()
+			return result, nil
 		}
 		auditStarted = true
 		err := op.Revalidate(ctx)
 		m.mu.Lock()
 		delete(m.committing, id)
 		if err != nil {
-			result := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "revalidation failed: " + err.Error()}
+			result := commitBase("failed")
+			result.Error = "revalidation failed: " + err.Error()
 			m.audit(result)
 			m.mu.Unlock()
 			return result, nil
@@ -504,7 +531,9 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 		apply, revalidate, rehydrateErr := m.rehydrate(ctx, op)
 		if rehydrateErr != nil {
 			m.mu.Unlock()
-			return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "operation could not be restored: " + rehydrateErr.Error()}, nil
+			result := commitBase(operationState(op))
+			result.Error = "operation could not be restored: " + rehydrateErr.Error()
+			return result, nil
 		}
 		op.Apply = apply
 		op.Revalidate = revalidate
@@ -517,7 +546,8 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 		m.mu.Lock()
 		delete(m.committing, id)
 		if err != nil {
-			result := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "revalidation failed: " + err.Error()}
+			result := commitBase("failed")
+			result.Error = "revalidation failed: " + err.Error()
 			m.audit(result)
 			m.mu.Unlock()
 			return result, nil
@@ -525,19 +555,18 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 	}
 	if op.Apply == nil {
 		m.mu.Unlock()
-		result := CommitEnvelope{
-			OperationID: id,
-			Tool:        op.Tool,
-			Unsupported: true,
-			Error:       "commit is unsupported for this operation because no apply handler is registered",
-		}
+		result := commitBase("failed")
+		result.Unsupported = true
+		result.Error = "commit is unsupported for this operation because no apply handler is registered"
 		m.audit(result)
 		return result, nil
 	}
 	if !auditStarted {
 		if err := m.auditStart(op); err != nil {
 			m.mu.Unlock()
-			return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "commit audit unavailable: " + err.Error()}, nil
+			result := commitBase(operationState(op))
+			result.Error = "commit audit unavailable: " + err.Error()
+			return result, nil
 		}
 	}
 	// Keep the operation in the review queue while the remote call is in flight.
@@ -555,7 +584,9 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 			m.operations[id] = current
 			delete(m.committing, id)
 			m.mu.Unlock()
-			return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "persist commit state: " + err.Error()}, nil
+			result := commitBase("failed")
+			result.Error = "persist commit state: " + err.Error()
+			return result, nil
 		}
 	}
 	m.mu.Unlock()
@@ -598,16 +629,25 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 	}
 	m.mu.Unlock()
 	if err != nil {
-		envelope := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: err.Error(), UnknownOutcome: errors.Is(err, ErrUnknownOutcome) || ctx.Err() != nil}
+		envelope := commitBase("failed")
+		envelope.Error = err.Error()
+		envelope.UnknownOutcome = errors.Is(err, ErrUnknownOutcome) || ctx.Err() != nil
+		if envelope.UnknownOutcome {
+			envelope.State = "unknown"
+		}
 		m.audit(envelope)
 		return envelope, err
 	}
 	if persistErr != nil {
-		envelope := CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "persist completed operation: " + persistErr.Error(), UnknownOutcome: err == nil}
+		envelope := commitBase("unknown")
+		envelope.Error = "persist completed operation: " + persistErr.Error()
+		envelope.UnknownOutcome = err == nil
 		m.audit(envelope)
 		return envelope, persistErr
 	}
-	envelope := CommitEnvelope{Applied: true, OperationID: id, Tool: op.Tool, Result: result}
+	envelope := commitBase("applied")
+	envelope.Applied = true
+	envelope.Result = result
 	m.audit(envelope)
 	return envelope, nil
 }
@@ -638,12 +678,33 @@ func stageEnvelope(op Operation) StageEnvelope {
 		Staged:           true,
 		OperationID:      op.ID,
 		Tool:             op.Tool,
+		IdempotencyKey:   op.IdempotencyKey,
+		State:            operationState(op),
 		Checks:           append([]string(nil), op.Checks...),
 		Preview:          cloneValue(op.Preview),
 		Approval:         op.Approval,
 		ApprovalRequired: op.Approval == ApprovalPending,
 		NextStep:         nextStep(op),
 	}
+}
+
+func operationState(op Operation) string {
+	if op.Unknown {
+		return "unknown"
+	}
+	if op.Failed {
+		return "failed"
+	}
+	if op.Committing {
+		return "committing"
+	}
+	if op.Approval == ApprovalPending {
+		return "pending"
+	}
+	if op.Approval == ApprovalGranted {
+		return "approved"
+	}
+	return "staged"
 }
 
 func nextStep(op Operation) string {
@@ -663,14 +724,13 @@ func optionalOwner(owners []string) string {
 	return strings.TrimSpace(owners[0])
 }
 
-// sameOwner keeps ownerless operations available to legacy single-user
-// callers. Once an operation is bound, only the same non-empty owner matches.
-// This prevents an identity-aware caller from taking over an operation bound
-// to a different caller while retaining old no-metadata use.
+// sameOwner prevents an identity-aware caller from taking over an operation
+// bound to a different caller. Ownerless operations remain available only to
+// callers that also have no owner identity.
 func sameOwner(operationOwner, callerOwner string) bool {
 	operationOwner = strings.TrimSpace(operationOwner)
 	callerOwner = strings.TrimSpace(callerOwner)
-	return operationOwner == "" || operationOwner == callerOwner
+	return operationOwner == callerOwner
 }
 
 func (m *Manager) completedIdempotencyLocked(key, owner string) (idempotencyRecord, bool) {
