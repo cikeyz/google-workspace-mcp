@@ -107,12 +107,14 @@ jobs:
           CGO_ENABLED=0 go build -trimpath \
             -ldflags "-s -w -X github.com/cikeyz/google-workspace-mcp/internal/version.Value=${version}" \
             -o "dist/package/${binary}" ./cmd/google-workspace
-          cp LICENSE README.md dist/package/
+          cp LICENSE README.md THIRD_PARTY_NOTICES.md dist/package/
+          mkdir -p dist/package/third_party/licenses
+          cp third_party/licenses/* dist/package/third_party/licenses/
           if [[ "$GOOS" == "windows" ]]; then
-            (cd dist/package && zip -q "../${target}.zip" "${binary}" LICENSE README.md)
+            (cd dist/package && zip -qr "../${target}.zip" "${binary}" LICENSE README.md THIRD_PARTY_NOTICES.md third_party)
             archive="${target}.zip"
           else
-            tar -C dist/package -czf "dist/${target}.tar.gz" "${binary}" LICENSE README.md
+            tar -C dist/package -czf "dist/${target}.tar.gz" "${binary}" LICENSE README.md THIRD_PARTY_NOTICES.md third_party
             archive="${target}.tar.gz"
           fi
           (cd dist && sha256sum "$archive" > "${target}.sha256")
