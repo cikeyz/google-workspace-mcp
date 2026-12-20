@@ -157,8 +157,13 @@ func executeReadBatch(ctx context.Context, server *Server, input workspaceBatchI
 				return
 			}
 			if !batchReadToolKnown(call.Tool) {
-				item.Error = errorEnvelope(call.Tool, fmt.Errorf("batch only supports known read-only Workspace tools"))
-				server.Staged.AuditToolCall(call.Tool, "batch", "rejected_mutation_or_unknown", false)
+				if batchMutationToolKnown(call.Tool) {
+					item.Error = errorEnvelope(call.Tool, services.ErrWriteRequiresStage)
+					server.Staged.AuditToolCall(call.Tool, "batch", "rejected_mutation", false)
+				} else {
+					item.Error = errorEnvelope(call.Tool, fmt.Errorf("unknown Workspace tool %q; batch supports known read-only tools only", call.Tool))
+					server.Staged.AuditToolCall(call.Tool, "batch", "unknown_tool", false)
+				}
 				output.Items[index] = item
 				return
 			}
@@ -258,6 +263,18 @@ func descriptorForBatchTool(name string) registry.LegacyTool {
 		return registry.LegacyTool{Name: name}
 	}
 	return descriptor
+}
+
+func batchMutationToolKnown(name string) bool {
+	manifest, err := registry.Load()
+	if err != nil {
+		return false
+	}
+	if descriptor, ok := manifest.ToolByName(name); ok {
+		return descriptor.Mutability == "write" || descriptor.Mutability == "local_write"
+	}
+	capability, ok := manifest.HostedCapabilityByName(name)
+	return ok && (capability.Mutability == "write" || capability.Mutability == "local_write")
 }
 
 func errorEnvelope(operation string, err error) *toolErrorEnvelope {

@@ -143,9 +143,10 @@ func TestManifestWritesAreStagedBeforeDispatch(t *testing.T) {
 	result, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
 		Name: "google_sheets_update",
 		Arguments: map[string]any{
-			"spreadsheet_id": "sheet-id",
-			"range_":         "Sheet1!A1",
-			"values":         [][]any{{"pending"}},
+			"spreadsheet_id":  "sheet-id",
+			"range_":          "Sheet1!A1",
+			"values":          [][]any{{"pending"}},
+			"idempotency_key": "server-test-update-1",
 		},
 	})
 	if err != nil {
@@ -157,6 +158,9 @@ func TestManifestWritesAreStagedBeforeDispatch(t *testing.T) {
 	operations := manager.List().Operations
 	if len(operations) != 1 || operations[0].Tool != "google_sheets_update" {
 		t.Fatalf("staged operations = %#v", operations)
+	}
+	if operations[0].IdempotencyKey != "server-test-update-1" || operations[0].State != "staged" {
+		t.Fatalf("staged operation contract = %#v", operations[0])
 	}
 	commit, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "google_write_commit",
@@ -201,12 +205,12 @@ func TestStagingControlsAutonomousApprovalCancellationAndIdempotency(t *testing.
 		t.Fatalf("list staged = %#v, err = %v", list, err)
 	}
 	if operations, ok := list.StructuredContent.([]any); ok {
-		if len(operations) != 1 {
-			t.Fatalf("listed operation count = %d", len(operations))
+		if len(operations) != 0 {
+			t.Fatalf("unbound stateless list exposed operations = %d", len(operations))
 		}
 	} else if operations, ok := list.StructuredContent.([]staging.ListedOperation); ok {
-		if len(operations) != 1 {
-			t.Fatalf("listed operation count = %d", len(operations))
+		if len(operations) != 0 {
+			t.Fatalf("unbound stateless list exposed operations = %d", len(operations))
 		}
 	}
 

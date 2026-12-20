@@ -1,5 +1,20 @@
 # Changelog
 
+## v3.1.1 (2026-12-21) - Blind benchmark remediation
+
+- Routed Drive page-size-one searches through local REST to avoid the observed
+  hosted cursor repetition defect.
+- Hid staged operations from unbound stateless callers while preserving
+  session, principal, and explicit metadata owner filtering.
+- Advertised mutation `idempotency_key` fields and returned idempotency keys and
+  operation states in stage, list, commit, and cancel envelopes.
+- Classified read-batch mutation probes as `APPROVAL_REQUIRED` and unknown
+  tools as `INVALID_ARGUMENT`.
+- Clarified Drive query, inline-content, MIME type, and local upload-path
+  schemas.
+- Added the final blind agent-effectiveness report and regression coverage for
+  these contracts.
+
 ## v3.1.0 (2026-12-21) - Agent-first safety and performance hardening
 
 - Added agent-first execution controls without removing compatibility tools.

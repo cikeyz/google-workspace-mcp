@@ -117,7 +117,11 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema, outputSchema m
 			return toolErrorFor(name, services.ErrUnavailable), nil
 		}
 		if descriptor.Mutability == "write" {
-			idempotencyKey := requestMetadataString(request, "idempotency_key")
+			idempotencyKey, idempotencyErr := mutationIdempotencyKey(request, arguments)
+			if idempotencyErr != nil {
+				server.Staged.AuditToolCall(name, "validation", "invalid_arguments", false)
+				return toolErrorFor(name, idempotencyErr), nil
+			}
 			owner := requestOwner(request)
 			if err := dispatcher.ValidateMutationArguments(name, arguments); err != nil {
 				server.Staged.AuditToolCall(name, "validation", "invalid_arguments", false)
@@ -127,25 +131,32 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema, outputSchema m
 			for key, value := range arguments {
 				previewArguments[key] = value
 			}
+			backendArguments := make(map[string]any, len(arguments))
+			for key, value := range arguments {
+				if key != "idempotency_key" {
+					backendArguments[key] = value
+				}
+			}
 			if dispatcher.API != nil && (name == "google_drive_upload" || name == "google_drive_create_file") {
 				allocatedID, allocationErr := dispatcher.AllocateDriveFileID(ctx)
 				if allocationErr != nil {
 					server.Staged.AuditToolCall(name, "google_rest", "allocation_failed", false)
 					return toolErrorFor(name, fmt.Errorf("reserve Drive file ID: %w", allocationErr)), nil
 				}
-				arguments["__allocated_file_id"] = allocatedID
+				backendArguments["__allocated_file_id"] = allocatedID
+				previewArguments["__allocated_file_id"] = allocatedID
 			}
 			apply := func(applyCtx context.Context) (any, error) {
-				return dispatcher.Apply(applyCtx, name, arguments)
+				return dispatcher.Apply(applyCtx, name, backendArguments)
 			}
-			revalidate, revalidationChecks, err := dispatcher.BuildRevalidator(ctx, name, arguments)
+			revalidate, revalidationChecks, err := dispatcher.BuildRevalidator(ctx, name, backendArguments)
 			if err != nil {
 				server.Staged.AuditToolCall(name, "validation", "revalidation_unavailable", false)
 				return toolErrorFor(name, err), nil
 			}
 			envelope, err := server.Staged.Stage(staging.Operation{
 				Tool:           name,
-				Args:           arguments,
+				Args:           backendArguments,
 				Preview:        map[string]any{"tool": name, "arguments": previewArguments},
 				Checks:         append(append([]string{"no remote mutation performed at stage"}, descriptor.StagedWrite.SafetyInvariants...), revalidationChecks...),
 				Risk:           mutationRisk(descriptor),
@@ -214,11 +225,30 @@ func requestMetadataString(request *mcp.CallToolRequest, key string) string {
 	return strings.TrimSpace(value)
 }
 
-// requestOwner derives the stable caller binding used for staged writes. A
-// verified bearer principal is authoritative when present. The explicit MCP
-// principal metadata is retained for local clients, then the MCP session and
-// client identity provide useful bindings for clients that do not send a
-// principal. Empty identity metadata preserves the legacy single-user flow.
+func mutationIdempotencyKey(request *mcp.CallToolRequest, arguments map[string]any) (string, error) {
+	metadataKey := requestMetadataString(request, "idempotency_key")
+	argumentKey := ""
+	if raw, exists := arguments["idempotency_key"]; exists {
+		value, ok := raw.(string)
+		if !ok || strings.TrimSpace(value) == "" {
+			return "", fmt.Errorf("idempotency_key must be a non-empty string")
+		}
+		argumentKey = strings.TrimSpace(value)
+	}
+	if metadataKey != "" && argumentKey != "" && metadataKey != argumentKey {
+		return "", fmt.Errorf("idempotency_key argument and request metadata must match")
+	}
+	if argumentKey != "" {
+		return argumentKey, nil
+	}
+	return metadataKey, nil
+}
+
+// requestOwner derives the caller binding used for staged writes. Explicit
+// principal metadata and MCP session IDs provide bindings when transports
+// expose them. Static bearer authentication currently proves possession of
+// the daemon token but does not attach a per-user principal. Empty identity
+// metadata preserves the legacy ownerless flow.
 func requestOwner(request *mcp.CallToolRequest) string {
 	if request == nil {
 		return ""
@@ -234,16 +264,6 @@ func requestOwner(request *mcp.CallToolRequest) string {
 	if session := request.GetSession(); session != nil {
 		if sessionID := strings.TrimSpace(session.ID()); sessionID != "" {
 			return "session:" + sessionID
-		}
-	}
-	if client := request.ClientInfo(); client != nil {
-		name := strings.TrimSpace(client.Name)
-		version := strings.TrimSpace(client.Version)
-		if name != "" {
-			if version != "" {
-				return "client:" + name + "@" + version
-			}
-			return "client:" + name
 		}
 	}
 	return ""

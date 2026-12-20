@@ -290,7 +290,11 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 	if isMutationTool(name) {
 		return nil, ErrWriteRequiresStage
 	}
-	if d.Hosted != nil {
+	// The hosted Drive search backend has been observed to return the same item
+	// with a fresh cursor when pageSize=1. Stateless callers cannot reconcile a
+	// duplicate across requests, so keep that narrow pagination shape on the
+	// REST path where the canonical Drive cursor is reliable.
+	if d.Hosted != nil && !preferLocalDrivePagination(name, args) {
 		if descriptor, ok := d.Hosted.Descriptor(name); ok && descriptor.Routing.PreferredBackend == "hosted_mcp" {
 			if descriptor.Mutability == "write" || descriptor.Mutability == "local_write" {
 				return nil, ErrWriteRequiresStage
@@ -372,6 +376,18 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 		return nil, err
 	}
 	return finalizeReadResult(name, args, result)
+}
+
+func preferLocalDrivePagination(name string, args map[string]any) bool {
+	if name != "google_drive_search" || args == nil {
+		return false
+	}
+	value, exists := args["max_results"]
+	if !exists || value == nil {
+		return false
+	}
+	limit, ok := paginationInt(value)
+	return ok && limit <= 1
 }
 
 // finalizeReadResult keeps hosted and REST reads on the same cursor contract.

@@ -11,7 +11,7 @@ func InputSchema(tool LegacyTool) map[string]any {
 	for _, parameter := range tool.Parameters {
 		properties[parameter.Name] = map[string]any{
 			"type":        jsonType(parameter.Type),
-			"description": parameterDescription(parameter),
+			"description": parameterDescriptionForTool(tool.Name, parameter),
 		}
 		if jsonType(parameter.Type) == "array" {
 			if itemType, ok := arrayItemTypeKnown(parameter.Type); ok {
@@ -23,6 +23,14 @@ func InputSchema(tool LegacyTool) map[string]any {
 		}
 		if parameter.Required {
 			required = append(required, parameter.Name)
+		}
+	}
+	if tool.Mutability == "write" || tool.StagedWrite.CallsStage {
+		properties["idempotency_key"] = map[string]any{
+			"type":        "string",
+			"description": "Optional caller-supplied key for safe mutation retries. Reusing a key for the same caller returns a duplicate error instead of staging a second mutation.",
+			"minLength":   1,
+			"maxLength":   200,
 		}
 	}
 	// Tool inputs are closed at the top level. This lets MCP clients catch
@@ -81,6 +89,23 @@ func parameterDescription(parameter ParameterSpec) string {
 		return label + " structured value."
 	default:
 		return label + " value."
+	}
+}
+
+func parameterDescriptionForTool(toolName string, parameter ParameterSpec) string {
+	switch {
+	case toolName == "google_drive_create_file" && parameter.Name == "content":
+		return "UTF-8 text content for the new Drive file. Use with mime_type, and omit source."
+	case toolName == "google_drive_create_file" && parameter.Name == "mime_type":
+		return "MIME type for content, required when content is supplied, for example text/plain."
+	case (toolName == "google_drive_upload" || toolName == "google_drive_replace_content") && parameter.Name == "source":
+		return "Local filesystem path to the file. The daemon reads this path only when the staged mutation is committed."
+	case toolName == "google_drive_search" && parameter.Name == "query":
+		return "Google Drive v3 query expression, for example name contains 'report' and trashed = false."
+	case toolName == "google_drive_search" && parameter.Name == "max_results":
+		return "Maximum files per page. Page size 1 uses the local REST path for reliable cursor pagination."
+	default:
+		return parameterDescription(parameter)
 	}
 }
 
