@@ -265,7 +265,3 @@ credentials, generated state, downloaded Workspace data, or AI attribution.
 Original repository code is released under the [MIT License](LICENSE). See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for dependency and service
 terms.
-
-<p align="center">
-  <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=cikeyz/google-workspace-mcp&type=Date&theme=dark" />
-</p>
