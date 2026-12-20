@@ -53,7 +53,10 @@ server goes the other way:
 - Cursor envelopes (`items`, `next_page_token`, `has_more`) on all 11 list
   tools, so collections of any size are walkable
 - Every mutation is staged first: preview plus checks plus `operation_id`,
-  then a single-use commit that revalidates, or a cancel
+  then a single-use commit that revalidates, or a cancel. Approval is configurable
+  with autonomous, risk-based, and strict modes.
+- `google_workspace_batch_read` runs bounded read-only calls with a default limit
+  of 32 calls and 8 concurrent operations.
 - One env var (`GOOGLE_WORKSPACE_HOME`) points at all state, so any stdio
   MCP host can run it
 
@@ -90,7 +93,7 @@ Drive v3 security and timestamp uploads: [Drive hardening and Cloud Console chec
 flowchart LR
   Client[MCP client] --> Stdio[MCP stdio]
   Remote[MCP client or VPS caller] --> HTTP[Streamable HTTP local SDK 2025-11-25, hosted adapter 2026-07-28]
-  Stdio --> Tools[90 legacy + 45 hosted Workspace tools + 4 prompts]
+  Stdio --> Tools[90 compatibility tools + 45 hosted-only tools + batch read + approval control + 4 prompts]
   HTTP --> Tools
   Tools --> Stage[Staged-write gate]
   Stage --> Google[Google APIs]
@@ -229,10 +232,11 @@ Testing-mode OAuth clients need weekly re-consent unless the app is verified.
 | `google_chat_mark_read`, `google_chat_mark_unread` (staged) | Read-state | `space_name` |
 | `google_chat_send` (staged) | Post messages | `space_name`, `text`, `thread_key`, `thread_name` |
 | `google_universal_search` | Cross-product fan-out | `query`, `sources`, `max_per_source` |
+| `google_workspace_batch_read` | Bounded parallel fan-out for independent read-only tools | `calls` (up to 32), `max_parallel` (up to 8) |
 | `triage_inbox`, `prep_meeting_brief`, `summarize_thread`, `find_anything` (prompts) | Guided workflows | per-prompt args |
 | `google_meet_create_space` (staged), `google_meet_get_space` | Meetings | `config`, `space_name` |
 | `google_auth_status` | Auth health | none |
-| `google_write_commit`, `google_write_cancel`, `google_write_list_staged` | Apply staged writes | `operation_id` |
+| `google_write_commit`, `google_write_cancel`, `google_write_list_staged`, `google_write_approve` | Apply, review, or approve staged writes | `operation_id` |
 
 ## Staged-write example
 
@@ -263,6 +267,10 @@ while page["has_more"]:
 
 Empty results are `{"items": [], "has_more": false}`, never an error.
 
+`google_workspace_batch_read` rejects a request that exceeds its configured
+call limit instead of silently dropping items. Each accepted item keeps its
+own result or structured error, and the response preserves input order.
+
 ## Configuration
 
 | Variable | Default | Purpose |
@@ -277,8 +285,15 @@ Empty results are `{"items": [], "has_more": false}`, never an error.
 | `GOOGLE_WORKSPACE_MCP_DAEMON_URL` | `http://127.0.0.1:8765/mcp` | stdio shim target |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` | Empty | Bearer token for daemon requests. Required by default for all binds |
 | `GOOGLE_WORKSPACE_MCP_ALLOW_INSECURE_LOOPBACK` | `false` | Explicitly allow an unauthenticated loopback daemon |
-| `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY` | `false` | Refresh hosted `tools/list` schemas before registration |
+| `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY` | `true` | Refresh hosted `tools/list` schemas before registration. Set `false` to skip discovery |
 | `GOOGLE_WORKSPACE_MCP_QUOTA_REST_FALLBACK` | `false` | Explicitly allow read-only local REST fallback after hosted quota responses |
+| `GOOGLE_WORKSPACE_MCP_APPROVAL_MODE` | `autonomous` | Mutation policy: `autonomous`, `risk_based`, or `strict` |
+| `GOOGLE_WORKSPACE_MCP_PROFILE` | `full` | Tool exposure profile: `full`, `compact`, or `service:<name>[,<name>...]` |
+| `GOOGLE_WORKSPACE_MCP_BATCH_MAX_CALLS` | `32` | Maximum calls accepted by `google_workspace_batch_read` |
+| `GOOGLE_WORKSPACE_MCP_BATCH_MAX_PARALLEL` | `8` | Maximum concurrent calls accepted by `google_workspace_batch_read` |
+| `GOOGLE_WORKSPACE_MCP_HOSTED_MAX_CONCURRENCY` | `16` | Maximum concurrent hosted MCP requests |
+| `GOOGLE_WORKSPACE_MCP_HOSTED_CIRCUIT_THRESHOLD` | `3` | Transient hosted failures before a circuit opens |
+| `GOOGLE_WORKSPACE_MCP_HOSTED_CIRCUIT_COOLDOWN` | `15s` | Hosted circuit-open cooldown |
 | `GOOGLE_REDIRECT_URI` | `http://localhost:1` | OAuth redirect override |
 | `GW_FIXTURE_DOC_ID` | Empty | Test fixture: readable Doc |
 | `GW_FIXTURE_FORM_ID` | Empty | Test fixture: readable Form |
@@ -301,6 +316,17 @@ require `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`.
   outside that root, non-regular files, and files over the configured limit.
 - Staged writes expire after 24h, cap at 20 concurrent, and fail closed in
   cron sessions.
+- Staged operation metadata is persisted in a private JSON state file beside
+  the audit log. Callbacks are rehydrated from the canonical tool name after a
+  restart. Successful idempotency keys remain reserved for the staging TTL so
+  a retried request cannot create a duplicate mutation. The manager persists
+  an in-flight marker before every remote mutation. If the process restarts
+  during that window, the operation is retained as `unknown` and is never
+  retried automatically.
+- `GOOGLE_WORKSPACE_MCP_APPROVAL_MODE=autonomous` keeps the agent-driven
+  stage-and-commit flow without a human approval step. `risk_based` pauses high
+  risk operations and `strict` pauses every operation until
+  `google_write_approve` is called.
 - The audit log records write metadata with bodies redacted to counts and
   hashes. Treat it as sensitive.
 - Testing-mode OAuth clients need weekly re-consent unless verified.

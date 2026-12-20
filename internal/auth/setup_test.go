@@ -105,7 +105,7 @@ func TestExchangeAuthCodeWritesCompatibleToken(t *testing.T) {
 	if _, err := AuthorizationURL(paths); err != nil {
 		t.Fatal(err)
 	}
-	if err := ExchangeAuthCode(context.Background(), paths, "https://localhost/callback?code=abc&state="+pendingState(t, paths)+"&scope=scope-a"); err != nil {
+	if err := ExchangeAuthCode(context.Background(), paths, "http://localhost:1?code=abc&state="+pendingState(t, paths)+"&scope=scope-a"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(paths.Token)
@@ -141,9 +141,18 @@ func TestExchangeAuthCodeRejectsCallbackWithoutState(t *testing.T) {
 	if _, err := AuthorizationURL(paths); err != nil {
 		t.Fatal(err)
 	}
-	err := ExchangeAuthCode(context.Background(), paths, "https://localhost/callback?code=abc")
+	err := ExchangeAuthCode(context.Background(), paths, "http://localhost:1?code=abc")
 	if err == nil || !strings.Contains(err.Error(), "state mismatch") {
 		t.Fatalf("ExchangeAuthCode error = %v", err)
+	}
+}
+
+func TestValidateCallbackRedirectRejectsUnexpectedEndpoint(t *testing.T) {
+	if err := validateCallbackRedirect("http://localhost:2?code=abc", "http://localhost:1"); err == nil {
+		t.Fatal("validateCallbackRedirect accepted an unexpected endpoint")
+	}
+	if err := validateCallbackRedirect("http://localhost:1?code=abc&state=state", "http://localhost:1"); err != nil {
+		t.Fatalf("validateCallbackRedirect rejected a matching endpoint: %v", err)
 	}
 }
 

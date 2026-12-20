@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -17,12 +18,21 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
+	"github.com/cikeyz/google-workspace-mcp/internal/hosted"
+	"github.com/cikeyz/google-workspace-mcp/internal/staging"
 )
 
 // Apply performs one concrete remote mutation. Callers must reach it through
 // staging.Manager.Commit. Dispatcher.Call intentionally rejects direct writes.
 func (d *Dispatcher) Apply(ctx context.Context, name string, args map[string]any) (result any, err error) {
-	defer recoverDispatcherPanic(name, &result, &err)
+	defer func() {
+		recoverDispatcherPanic(name, &result, &err)
+		if err != nil && mutationOutcomeUnknown(err) && !errors.Is(err, staging.ErrUnknownOutcome) {
+			err = fmt.Errorf("%w: %w", staging.ErrUnknownOutcome, err)
+		}
+	}()
 	if d == nil {
 		return nil, ErrUnavailable
 	}
@@ -125,6 +135,35 @@ func (d *Dispatcher) Apply(ctx context.Context, name string, args map[string]any
 	default:
 		return nil, fmt.Errorf("write tool %q is not implemented", name)
 	}
+}
+
+// mutationOutcomeUnknown identifies failures where a mutation request may have
+// reached Google but no definitive response was received. The staged record
+// remains available instead of being retried automatically.
+func mutationOutcomeUnknown(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, staging.ErrUnknownOutcome) {
+		return true
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var apiErr *googleapi.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Status == http.StatusTooManyRequests || apiErr.Status >= http.StatusInternalServerError
+	}
+	var hostedErr *hosted.HTTPError
+	if errors.As(err, &hostedErr) {
+		return hostedErr.StatusCode == http.StatusTooManyRequests || hostedErr.StatusCode >= http.StatusInternalServerError
+	}
+	var transportErr *hosted.TransportError
+	if errors.As(err, &transportErr) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
 }
 
 // hostedMutationArgs translates safely mappable legacy arguments into the

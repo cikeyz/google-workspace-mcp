@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	JSONRPCVersion         = "2.0"
-	DefaultProtocolVersion = "2026-07-28"
-	maxHostedResponseBytes = 32 << 20
-	maxHostedErrorBytes    = 16 << 10
-	ProtocolVersionHeader  = "MCP-Protocol-Version"
-	SessionIDHeader        = "MCP-Session-Id"
+	JSONRPCVersion           = "2.0"
+	DefaultProtocolVersion   = "2026-07-28"
+	maxHostedResponseBytes   = 32 << 20
+	maxHostedErrorBytes      = 16 << 10
+	defaultHostedCallTimeout = 2 * time.Minute
+	ProtocolVersionHeader    = "MCP-Protocol-Version"
+	SessionIDHeader          = "MCP-Session-Id"
 )
 
 type ClientInfo struct {
@@ -174,6 +175,14 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 	if strings.TrimSpace(method) == "" {
 		return Response{}, errors.New("hosted MCP method is required")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callCancel := func() {}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		ctx, callCancel = context.WithTimeout(ctx, defaultHostedCallTimeout)
+	}
+	defer callCancel()
 	if metadata.ProtocolVersion == "" {
 		metadata.ProtocolVersion = c.ProtocolVersion
 	}
@@ -183,7 +192,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 	if metadata.Capabilities == nil {
 		metadata.Capabilities = &c.Capabilities
 	}
-	if metadata.SessionID == "" {
+	if metadata.SessionID == "" && legacySessionProtocol(metadata.ProtocolVersion) {
 		c.mu.Lock()
 		metadata.SessionID = c.SessionID
 		c.mu.Unlock()
@@ -241,10 +250,12 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 	if err := json.Unmarshal(body, &result); err != nil {
 		return Response{}, &TransportError{Err: fmt.Errorf("decode hosted MCP response: %w", err)}
 	}
-	if sessionID := strings.TrimSpace(response.Header.Get(SessionIDHeader)); sessionID != "" {
-		c.mu.Lock()
-		c.SessionID = sessionID
-		c.mu.Unlock()
+	if legacySessionProtocol(metadata.ProtocolVersion) {
+		if sessionID := strings.TrimSpace(response.Header.Get(SessionIDHeader)); sessionID != "" {
+			c.mu.Lock()
+			c.SessionID = sessionID
+			c.mu.Unlock()
+		}
 	}
 	upstreamTool := method
 	if object, ok := requestParams.(map[string]any); ok {
@@ -257,6 +268,11 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 		return result, &RPCError{ErrorObject: *result.Error}
 	}
 	return result, nil
+}
+
+func legacySessionProtocol(version string) bool {
+	version = strings.TrimSpace(version)
+	return version != "" && version < DefaultProtocolVersion
 }
 
 // setStandardHeaders mirrors the JSON-RPC request into the standard MCP HTTP

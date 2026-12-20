@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,8 @@ import (
 const defaultDaemonAddress = "127.0.0.1:8765"
 const defaultShimConcurrency = 64
 const defaultShimHTTPTimeout = 10 * time.Minute
+const defaultDaemonRequestTimeout = 2 * time.Minute
+const defaultDaemonConcurrency = 32
 
 var daemonShutdownTimeout = 5 * time.Second
 
@@ -77,12 +80,77 @@ func (s *Server) RunDaemon(ctx context.Context, address string) error {
 		return fmt.Errorf("listen for Google Workspace daemon: %w", err)
 	}
 	server := &http.Server{
-		Handler:           daemonAuthHandler(s.HTTPHandler(), token),
+		Handler:           daemonAuthHandler(withDaemonControls(s.HTTPHandler()), token),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
 	}
 	return serveDaemon(ctx, server, listener)
+}
+
+// withDaemonControls applies process-level resource bounds after
+// authentication. Streamable HTTP remains stateless while each request gets a
+// deadline and a bounded execution slot. A busy daemon returns a retryable
+// status instead of accumulating unbounded work in memory.
+func withDaemonControls(next http.Handler) http.Handler {
+	if next == nil {
+		next = http.NotFoundHandler()
+	}
+	sem := make(chan struct{}, daemonConcurrencyLimit())
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-r.Context().Done():
+			return
+		default:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "Google Workspace MCP daemon is at its concurrency limit", http.StatusTooManyRequests)
+			return
+		}
+		ctx := r.Context()
+		cancel := func() {}
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			ctx, cancel = context.WithTimeout(ctx, daemonRequestTimeout())
+		}
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func daemonConcurrencyLimit() int {
+	value := positiveEnvInt("GOOGLE_WORKSPACE_MCP_MAX_CONCURRENCY", defaultDaemonConcurrency)
+	if value > 128 {
+		return 128
+	}
+	return value
+}
+
+func daemonRequestTimeout() time.Duration {
+	value := strings.TrimSpace(os.Getenv("GOOGLE_WORKSPACE_MCP_REQUEST_TIMEOUT"))
+	if value == "" {
+		return defaultDaemonRequestTimeout
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration <= 0 {
+		return defaultDaemonRequestTimeout
+	}
+	if duration > 15*time.Minute {
+		return 15 * time.Minute
+	}
+	return duration
+}
+
+func positiveEnvInt(name string, fallback int) int {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	return parsed
 }
 
 func serveDaemon(ctx context.Context, server *http.Server, listener net.Listener) error {

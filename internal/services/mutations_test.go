@@ -3,13 +3,36 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
+	"github.com/cikeyz/google-workspace-mcp/internal/hosted"
+	"github.com/cikeyz/google-workspace-mcp/internal/staging"
 )
+
+func TestMutationOutcomeUnknownClassification(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "hosted transport", err: &hosted.TransportError{Err: errors.New("connection reset")}, want: true},
+		{name: "hosted server", err: &hosted.HTTPError{StatusCode: http.StatusBadGateway}, want: true},
+		{name: "google bad request", err: &googleapi.APIError{Status: http.StatusBadRequest}, want: false},
+		{name: "sentinel", err: staging.ErrUnknownOutcome, want: true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if got := mutationOutcomeUnknown(test.err); got != test.want {
+				t.Fatalf("mutationOutcomeUnknown(%v) = %v, want %v", test.err, got, test.want)
+			}
+		})
+	}
+}
 
 func TestDocsCreateTrashesDocumentAfterBodyInsertFailure(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

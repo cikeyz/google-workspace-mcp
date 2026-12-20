@@ -1,6 +1,6 @@
 # Hosted MCP and local fallback policy
 
-The adapter uses Google's stateless hosted MCP contract by default with protocol version `2026-07-28`. Callers can set another version with `WithProtocolVersion` for compatibility testing or a future contract revision.
+The adapter uses Google's stateless hosted MCP contract by default with protocol version `2026-07-28`. Callers can set another version with `WithProtocolVersion` for compatibility testing or a future contract revision. Requests are bounded by the hosted concurrency pool and a lightweight per-endpoint circuit breaker.
 
 ## Hosted requests
 

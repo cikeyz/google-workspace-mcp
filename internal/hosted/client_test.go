@@ -88,7 +88,7 @@ func TestCallPreservesSessionIDFromResponse(t *testing.T) {
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
 	}))
 	defer server.Close()
-	client := NewClient(server.URL)
+	client := NewClient(server.URL, WithProtocolVersion("2025-11-25"))
 	if _, err := client.Call(context.Background(), "initialize", nil, RequestMetadata{}); err != nil {
 		t.Fatal(err)
 	}

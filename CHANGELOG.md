@@ -6,6 +6,23 @@
 
 ## v3.0.1 (unreleased) - Go security baseline and post-port hardening
 
+- Added agent-first execution controls without removing compatibility tools.
+  Manifest and hosted calls now enforce runtime schemas, return stable
+  structured errors, and emit redacted audit events across direct, batch,
+  hosted, and REST fallback paths.
+- Added `google_workspace_batch_read` with configurable 32-call and 8-way
+  parallel defaults, compact and service-specific exposure profiles, and
+  `google_write_approve` for configurable autonomous, risk-based, or strict
+  mutation policy.
+- Made staged state restart-safe with atomic private JSON persistence,
+  rehydration, in-flight unknown-outcome markers, owner checks, and durable
+  idempotency-key retention.
+- Bounded hosted MCP concurrency and added per-endpoint circuit breaking while
+  preserving explicit quota fallback policy and no automatic write failover.
+- Documented the client-native Code Mode decision and recorded reproducible
+  stdio and Streamable HTTP agent workflow checks in
+  `docs/agent-evaluation.md`.
+
 - Restored Sheets safety defaults and acknowledgement gates, hardened malformed
   input handling, restored Google-native Drive exports, and normalized hosted
   pagination envelopes.

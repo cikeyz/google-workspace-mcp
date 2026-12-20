@@ -1,6 +1,7 @@
 package staging
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -258,6 +259,262 @@ func TestAuditCommitOmitsRemoteResultAndRotates(t *testing.T) {
 	}
 	if _, ok := record["operation_id"]; !ok {
 		t.Fatalf("audit record missing operation_id: %#v", record)
+	}
+}
+
+func TestDurableStateRestoresPendingOperation(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit.jsonl")
+	store := filepath.Join(dir, "staging.json")
+	m := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	stage, err := m.Stage(Operation{ID: "persisted", Tool: "write", Args: map[string]any{"file_id": "f1"}, Preview: map[string]any{"name": "draft"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stage.OperationID != "persisted" {
+		t.Fatalf("stage id = %q", stage.OperationID)
+	}
+	restored := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	listed := restored.List().Operations
+	if len(listed) != 1 || listed[0].OperationID != "persisted" || listed[0].Tool != "write" {
+		t.Fatalf("restored operations = %#v", listed)
+	}
+	if got := listed[0].Preview.(map[string]any)["name"]; got != "draft" {
+		t.Fatalf("restored preview = %v", got)
+	}
+}
+
+func TestRehydratorRestoresApplyAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit.jsonl")
+	store := filepath.Join(dir, "staging.json")
+	first := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	stage, err := first.Stage(Operation{ID: "rehydrate", Tool: "write", Args: map[string]any{"value": "ok"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	called := false
+	second.SetRehydrator(func(_ context.Context, op Operation) (func(context.Context) (any, error), func(context.Context) error, error) {
+		if op.Tool != "write" || op.Args["value"] != "ok" {
+			t.Fatalf("rehydrated operation = %#v", op)
+		}
+		return func(context.Context) (any, error) { called = true; return "restored", nil }, nil, nil
+	})
+	result, err := second.Commit(context.Background(), stage.OperationID)
+	if err != nil || !result.Applied || result.Result != "restored" || !called {
+		t.Fatalf("rehydrated commit = %#v, err = %v, called = %v", result, err, called)
+	}
+}
+
+func TestRestartMarksInFlightCommitAsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit.jsonl")
+	store := filepath.Join(dir, "staging.json")
+	state := persistedState{
+		Version: 1,
+		Operations: []persistedRecord{{
+			ID:         "in-flight",
+			Tool:       "google_drive_update",
+			StagedAt:   time.Now().UTC(),
+			Committing: true,
+		}},
+		Order: []string{"in-flight"},
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	listed := m.List().Operations
+	if len(listed) != 1 || !listed[0].Unknown || !listed[0].Failed {
+		t.Fatalf("restored in-flight operation = %#v", listed)
+	}
+	if !strings.Contains(listed[0].LastError, "process restarted") {
+		t.Fatalf("unknown outcome reason = %q", listed[0].LastError)
+	}
+	result, commitErr := m.Commit(context.Background(), "in-flight")
+	if commitErr != nil || result.Applied || !result.UnknownOutcome || !strings.Contains(result.Error, "outcome is unknown") {
+		t.Fatalf("unknown commit = %#v, err = %v", result, commitErr)
+	}
+}
+
+func TestCommitPersistsInFlightMarkerBeforeApply(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit.jsonl")
+	store := filepath.Join(dir, "staging.json")
+	m := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	var restored ListEnvelope
+	stage, err := m.Stage(Operation{Tool: "write", Apply: func(context.Context) (any, error) {
+		restarted := NewWithAuditAndStore(time.Hour, 2, audit, store)
+		restored = restarted.List()
+		return "ok", nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := m.Commit(context.Background(), stage.OperationID)
+	if err != nil || !result.Applied {
+		t.Fatalf("commit = %#v, err = %v", result, err)
+	}
+	if len(restored.Operations) != 1 || !restored.Operations[0].Unknown {
+		t.Fatalf("in-flight state observed during apply = %#v", restored)
+	}
+}
+
+func TestApprovalModesGateExpectedOperations(t *testing.T) {
+	strict := New(time.Hour, 2)
+	strict.SetApprovalPolicy(ApprovalPolicy{Mode: ApprovalStrict})
+	stage, err := strict.Stage(Operation{Tool: "write", Apply: func(context.Context) (any, error) { return "ok", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := strict.Commit(context.Background(), stage.OperationID)
+	if err != nil || !result.ApprovalRequired || result.Applied {
+		t.Fatalf("strict commit = %#v, err = %v", result, err)
+	}
+	if _, err := strict.Approve(stage.OperationID, ""); err != nil {
+		t.Fatal(err)
+	}
+	result, err = strict.Commit(context.Background(), stage.OperationID)
+	if err != nil || !result.Applied {
+		t.Fatalf("approved commit = %#v, err = %v", result, err)
+	}
+
+	risk := New(time.Hour, 2)
+	risk.SetApprovalPolicy(ApprovalPolicy{Mode: ApprovalRiskBased, HighRiskTools: map[string]bool{"danger": true}})
+	high, err := risk.Stage(Operation{Tool: "danger", Apply: func(context.Context) (any, error) { return "ok", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = risk.Commit(context.Background(), high.OperationID)
+	if err != nil || !result.ApprovalRequired {
+		t.Fatalf("risk commit = %#v, err = %v", result, err)
+	}
+}
+
+func TestCommitAuditPreservesApprovalAndUnknownOutcomeMetadata(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit.jsonl")
+	m := NewWithAudit(time.Hour, 2, audit)
+	stage, err := m.Stage(Operation{Tool: "write", Apply: func(context.Context) (any, error) {
+		return nil, ErrUnknownOutcome
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Commit(context.Background(), stage.OperationID)
+	if !errors.Is(err, ErrUnknownOutcome) {
+		t.Fatalf("commit error = %v", err)
+	}
+	data, readErr := os.ReadFile(audit)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Contains(data, []byte(`"unknown_outcome":true`)) {
+		t.Fatalf("audit did not preserve unknown outcome: %s", data)
+	}
+}
+
+func TestIdempotencyKeyReusesExistingOperation(t *testing.T) {
+	m := New(time.Hour, 2)
+	first, err := m.Stage(Operation{Tool: "write", IdempotencyKey: "same-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.Stage(Operation{Tool: "write", IdempotencyKey: "same-key"})
+	if !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("duplicate error = %v", err)
+	}
+	if second.OperationID != first.OperationID {
+		t.Fatalf("duplicate id = %q, want %q", second.OperationID, first.OperationID)
+	}
+}
+
+func TestCompletedIdempotencyKeyPersistsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit.jsonl")
+	store := filepath.Join(dir, "staging.json")
+	first := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	stage, err := first.Stage(Operation{ID: "completed-key", Tool: "write", IdempotencyKey: "once", Apply: func(context.Context) (any, error) { return "ok", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Commit(context.Background(), stage.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	second := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	if _, err := second.Stage(Operation{Tool: "write", IdempotencyKey: "once"}); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("reused completed key error = %v", err)
+	}
+}
+
+func TestCancelledIdempotencyKeyCanBeReused(t *testing.T) {
+	m := New(time.Hour, 2)
+	first, err := m.Stage(Operation{ID: "cancelled-key", Tool: "write", IdempotencyKey: "reusable"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Cancel(first.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Stage(Operation{ID: "reused-key", Tool: "write", IdempotencyKey: "reusable"}); err != nil {
+		t.Fatalf("reusing cancelled key = %v", err)
+	}
+}
+
+func TestCompletedIdempotencyKeysExpireWithTTL(t *testing.T) {
+	base := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	m := New(time.Hour, 2)
+	now := base
+	m.now = func() time.Time { return now }
+	stage, err := m.Stage(Operation{ID: "ttl-key", Tool: "write", IdempotencyKey: "expires", Apply: func(context.Context) (any, error) { return "ok", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Commit(context.Background(), stage.OperationID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Stage(Operation{Tool: "write", IdempotencyKey: "expires"}); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("immediate reuse error = %v", err)
+	}
+	now = base.Add(time.Hour)
+	if _, err := m.Stage(Operation{Tool: "write", IdempotencyKey: "expires"}); err != nil {
+		t.Fatalf("reuse after TTL = %v", err)
+	}
+}
+
+func TestSuccessfulApplyWithPersistenceFailureIsRetainedAsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit.jsonl")
+	store := filepath.Join(dir, "staging.json")
+	m := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	failedStore := filepath.Join(dir, "state-directory")
+	if err := os.Mkdir(failedStore, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	applyCalls := 0
+	stage, err := m.Stage(Operation{Tool: "write", Apply: func(context.Context) (any, error) {
+		applyCalls++
+		m.storePath = failedStore
+		return "applied", nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, commitErr := m.Commit(context.Background(), stage.OperationID)
+	if commitErr == nil || !result.UnknownOutcome || result.Applied {
+		t.Fatalf("persistence failure commit = %#v, err = %v", result, commitErr)
+	}
+	listed := m.List().Operations
+	if len(listed) != 1 || !listed[0].Failed || !listed[0].Unknown {
+		t.Fatalf("retained unknown operation = %#v", listed)
+	}
+	if _, err := m.Commit(context.Background(), stage.OperationID); err != nil || applyCalls != 1 {
+		t.Fatalf("unknown retry = calls %d err %v", applyCalls, err)
 	}
 }
 
