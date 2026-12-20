@@ -1,16 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 96" role="img" aria-labelledby="title desc">
-  <title id="title">MCP</title>
-  <desc id="desc">A blue MCP wordmark on a dark rounded panel.</desc>
+  <title id="title">Google Workspace MCP</title>
+  <desc id="desc">Minimal dark capsule badge featuring a four-color Google dot mark and geometric MCP vector lettering.</desc>
   <defs>
-    <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#18243d" />
-      <stop offset="1" stop-color="#0b1020" />
-    </linearGradient>
-    <linearGradient id="wordmark" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#8ab4f8" />
-      <stop offset="1" stop-color="#c2e7ff" />
+    <linearGradient id="surface" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#191c23" />
+      <stop offset="100%" stop-color="#12141a" />
     </linearGradient>
   </defs>
-  <rect x="3" y="3" width="254" height="90" rx="22" fill="url(#panel)" stroke="#4d78b8" stroke-width="3" />
-  <text x="130" y="64" text-anchor="middle" fill="url(#wordmark)" font-family="Inter,Segoe UI,sans-serif" font-size="48" font-weight="800" letter-spacing="8">MCP</text>
+
+  <!-- Minimal Dark Capsule -->
+  <rect x="3" y="3" width="254" height="90" rx="45" fill="url(#surface)" stroke="#2f3440" stroke-width="2" />
+
+  <!-- Minimal 2x2 Google Brand Dot Mark -->
+  <g>
+    <circle cx="51.5" cy="41.5" r="4.2" fill="#4285F4" />
+    <circle cx="64.5" cy="41.5" r="4.2" fill="#EA4335" />
+    <circle cx="51.5" cy="54.5" r="4.2" fill="#FBBC05" />
+    <circle cx="64.5" cy="54.5" r="4.2" fill="#34A853" />
+  </g>
+
+  <!-- Geometric Product-Sans-Proportioned MCP Letterforms -->
+  <g>
+    <!-- M -->
+    <path d="M 92 67 L 92 29 L 98.4 29 L 110 56.5 L 121.6 29 L 128 29 L 128 67 L 122.5 67 L 122.5 39.7 L 111 67 L 109 67 L 97.5 39.7 L 97.5 67 Z" fill="#F1F3F4" />
+    <!-- C (true circular arc with radial cut terminals) -->
+    <path d="M 171.45 37.55 A 16.25 16.25 0 1 0 171.45 58.45" fill="none" stroke="#F1F3F4" stroke-width="5.5" stroke-linecap="butt" />
+    <!-- P (clean stem with matching circular bowl) -->
+    <path d="M 188 67 L 188 31.75 L 201 31.75 A 9 9 0 0 1 201 49.75 L 188 49.75" fill="none" stroke="#F1F3F4" stroke-width="5.5" stroke-linecap="butt" stroke-linejoin="miter" />
+  </g>
 </svg>
