@@ -150,12 +150,14 @@ jobs:
           set -euo pipefail
           notes_file="docs/releases/${RELEASE_TAG}.md"
           test -f "$notes_file"
+          release_title="$(sed -n 's/^# //p' "$notes_file" | head -n 1)"
+          test -n "$release_title"
           tag_commit="$(git rev-list -n 1 "$RELEASE_TAG")"
           checkout_commit="$(git rev-parse HEAD)"
           test "$tag_commit" = "$checkout_commit"
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release edit "${RELEASE_TAG}" \
-              --title "Google Workspace MCP ${RELEASE_TAG}" \
+              --title "$release_title" \
               --notes-file "$notes_file"
             mapfile -t expected_assets < <(find dist -maxdepth 1 -type f -printf '%f\n' | sort)
             while IFS= read -r existing_asset; do
@@ -168,6 +170,6 @@ jobs:
           else
             gh release create "${RELEASE_TAG}" dist/* \
               --verify-tag \
-              --title "Google Workspace MCP ${RELEASE_TAG}" \
+              --title "$release_title" \
               --notes-file "$notes_file"
           fi
