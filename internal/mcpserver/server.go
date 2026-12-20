@@ -25,6 +25,7 @@ type Server struct {
 	MCP        *mcp.Server
 	Staged     *staging.Manager
 	Dispatcher *services.Dispatcher
+	Exposure   ExposureProfile
 	AuthError  string
 	AuthCheck  func(context.Context) error
 	InitError  error
@@ -57,7 +58,26 @@ func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.
 			Logger:       logger,
 		},
 	)
-	server := &Server{MCP: mcpServer, Staged: manager, Dispatcher: dispatcher}
+	server := &Server{MCP: mcpServer, Staged: manager, Dispatcher: dispatcher, Exposure: CurrentExposureProfile()}
+	if strings.TrimSpace(os.Getenv("GOOGLE_WORKSPACE_MCP_APPROVAL_MODE")) != "" {
+		manager.SetApprovalPolicy(staging.ApprovalPolicyFromEnv())
+	}
+	if dispatcher != nil {
+		manager.SetRehydrator(func(ctx context.Context, op staging.Operation) (func(context.Context) (any, error), func(context.Context) error, error) {
+			args := make(map[string]any, len(op.Args))
+			for key, value := range op.Args {
+				args[key] = value
+			}
+			revalidate, _, err := dispatcher.BuildRevalidator(ctx, op.Tool, args)
+			if err != nil {
+				return nil, nil, err
+			}
+			apply := func(applyCtx context.Context) (any, error) {
+				return dispatcher.Apply(applyCtx, op.Tool, args)
+			}
+			return apply, revalidate, nil
+		})
+	}
 	if authErr != nil {
 		server.AuthError = authErr.Error()
 	}
@@ -73,6 +93,7 @@ func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.
 			server.InitError = fmt.Errorf("register hosted-only tools: %w", err)
 		}
 	}
+	addBatchTool(server)
 	return server
 }
 
@@ -86,7 +107,7 @@ func defaultDispatcher() (*services.Dispatcher, error, func(context.Context) err
 	client := googleapi.New(httpClient)
 	client.UserAgent = "google-workspace-mcp-go/" + Version
 	hostedRouter := services.NewHostedRouter(httpClient, nil)
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY")), "true") {
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY")), "false") {
 		discoveryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = hostedRouter.DiscoverSchemas(discoveryCtx)
 		cancel()
@@ -111,34 +132,59 @@ func addStagingTools(server *Server) {
 		Title:       "List Staged Writes",
 		Description: "List all staged Google Workspace writes in review order. Expired operations are removed.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPointer(false)},
+		OutputSchema: map[string]any{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"type":    "array",
+			"items":   map[string]any{"type": "object"},
+		},
 	}, func(context.Context, *mcp.CallToolRequest, emptyInput) (*mcp.CallToolResult, []staging.ListedOperation, error) {
+		server.Staged.AuditToolCall("google_write_list_staged", "staging", "listed", true)
 		return nil, server.Staged.List().Operations, nil
 	})
 
 	mcp.AddTool(server.MCP, &mcp.Tool{
-		Name:        "google_write_cancel",
-		Title:       "Cancel Staged Write",
-		Description: "Discard a staged Google Workspace write without applying anything.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
-	}, func(_ context.Context, _ *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CancelEnvelope, error) {
-		result, err := server.Staged.Cancel(input.OperationID)
+		Name:         "google_write_cancel",
+		Title:        "Cancel Staged Write",
+		Description:  "Discard a staged Google Workspace write without applying anything.",
+		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
+		OutputSchema: map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
+	}, func(_ context.Context, request *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CancelEnvelope, error) {
+		result, err := server.Staged.CancelAs(input.OperationID, requestMetadataString(request, "principal"))
+		server.Staged.AuditToolCall("google_write_cancel", "staging", map[bool]string{true: "cancelled", false: "cancel_failed"}[err == nil], err == nil)
 		return nil, result, err
 	})
 
 	mcp.AddTool(server.MCP, &mcp.Tool{
-		Name:        "google_write_commit",
-		Title:       "Commit Staged Write",
-		Description: "Apply one staged Google Workspace write. Unsupported operations return an explicit structured result.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false, DestructiveHint: boolPointer(true), OpenWorldHint: boolPointer(true)},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CommitEnvelope, error) {
-		result, err := server.Staged.Commit(ctx, input.OperationID)
+		Name:         "google_write_commit",
+		Title:        "Commit Staged Write",
+		Description:  "Apply one staged Google Workspace write. Unsupported operations return an explicit structured result.",
+		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false, DestructiveHint: boolPointer(true), OpenWorldHint: boolPointer(true)},
+		OutputSchema: map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
+	}, func(ctx context.Context, request *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CommitEnvelope, error) {
+		result, err := server.Staged.CommitAs(ctx, input.OperationID, requestMetadataString(request, "principal"))
+		server.Staged.AuditToolCall("google_write_commit", "staging", map[bool]string{true: "committed", false: "commit_failed"}[err == nil && result.Error == ""], err == nil && result.Error == "")
 		if err != nil {
-			return toolError(err), result, nil
+			return toolErrorFor("google_write_commit", err), result, nil
 		}
 		if result.Error != "" {
-			return toolError(errors.New(result.Error)), result, nil
+			return toolErrorFor("google_write_commit", errors.New(result.Error)), result, nil
 		}
 		return nil, result, err
+	})
+
+	mcp.AddTool(server.MCP, &mcp.Tool{
+		Name:         "google_write_approve",
+		Title:        "Approve Staged Write",
+		Description:  "Grant approval to a staged write when the configured policy requires it.",
+		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
+		OutputSchema: map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
+	}, func(_ context.Context, request *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.StageEnvelope, error) {
+		result, err := server.Staged.Approve(input.OperationID, requestMetadataString(request, "principal"))
+		server.Staged.AuditToolCall("google_write_approve", "staging", map[bool]string{true: "approved", false: "approval_failed"}[err == nil], err == nil)
+		if err != nil {
+			return toolErrorFor("google_write_approve", err), staging.StageEnvelope{}, nil
+		}
+		return nil, result, nil
 	})
 }
 

@@ -16,17 +16,23 @@ uses the 2026-07-28 protocol and standard MCP request headers. The local Go SDK
 currently negotiates its supported 2025-11-25 protocol and preserves the session
 header when the server uses a stateful transport.
 
-The public surface preserves all existing `google_*` tool names and four prompts. Overlapping hosted capabilities route through one canonical tool. Hosted-only capabilities use stable `google_<product>_<action>` names. Backend selection and fallback reasons are returned as provenance metadata.
+The public surface preserves all existing `google_*` tool names and four prompts. Overlapping hosted capabilities route through one canonical tool. Hosted-only capabilities use stable `google_<product>_<action>` names. The runtime also exposes `google_workspace_batch_read` for bounded read-only fan-out and optional compact or service-specific discovery profiles. Backend selection and fallback reasons are returned as provenance metadata.
 
 ## Backend policy
 
-Hosted Google Workspace MCP is preferred for supported standard capabilities. Local REST is used for capabilities the hosted service does not expose or whose legacy argument shape cannot be translated safely. Exact hosted write overlaps translate arguments and call the hosted backend only during staged commit. Automatic read fallback is limited to unsupported capabilities and genuine transport or upstream availability failures after bounded retry. Quota-triggered REST fallback requires explicit operator opt-in and remains read-only. Writes never auto-fail over after an uncertain response. Set `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY=true` in a deployment that wants to refresh hosted `tools/list` schemas before registration. Discovery failures preserve the checked-in manifest schemas.
+Hosted Google Workspace MCP is preferred for supported standard capabilities. Local REST is used for capabilities the hosted service does not expose or whose legacy argument shape cannot be translated safely. Exact hosted write overlaps translate arguments and call the hosted backend only during staged commit. Automatic read fallback is limited to unsupported capabilities and genuine transport or upstream availability failures after bounded retry. Quota-triggered REST fallback requires explicit operator opt-in and remains read-only. Writes never auto-fail over after an uncertain response. Hosted `tools/list` schema discovery runs by default and can be disabled with `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY=false`. Discovery failures fail closed for hosted-only tools and retain checked-in compatibility schemas for legacy tools. Hosted requests share a bounded concurrency pool and per-endpoint circuit breaker.
 
 The account boundary is user-level Workspace access. Admin, Vault, organization Directory, and other organization-only capabilities are excluded.
 
+The server does not add a second Code Mode or tool-search protocol. OpenCode,
+Claude Code, Codex, and Antigravity can use their native progressive discovery
+and code execution features against the standard MCP surface. A server-side
+sandbox remains a future measured option only if client-native execution does
+not provide equivalent context, latency, or interoperability benefits.
+
 ## Safety contract
 
-Mutating operations retain the existing stage, review, commit, and cancel flow. Stage performs no remote mutation. Commit revalidates current state before sending a request. Drive uploads use resumable sessions, bounded retries, pre-generated IDs where applicable, checksum verification, timestamp checks, and preserved failed operations for inspection or cancellation.
+Mutating operations retain the existing stage, review, commit, and cancel flow. Stage performs no remote mutation. Commit revalidates current state before sending a request and persists an in-flight marker before invoking the provider. A restart during that marker is classified as an unknown outcome and is never retried automatically. Approval policy is configurable as `autonomous`, `risk_based`, or `strict`. Drive uploads use resumable sessions, bounded retries, pre-generated IDs where applicable, checksum verification, timestamp checks, and preserved failed or unknown-outcome operations for inspection or cancellation. Direct tools, batch reads, hosted-only tools, and REST fallback all emit the same redacted audit events and structured error envelopes.
 
 Commit refuses to start a mutating operation when its commit-start audit record cannot be persisted.
 

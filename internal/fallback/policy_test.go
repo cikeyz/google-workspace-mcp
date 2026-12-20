@@ -50,6 +50,13 @@ func TestClassifyTransport(t *testing.T) {
 	}
 }
 
+func TestClassifyCircuitBreakerAsTransportAvailability(t *testing.T) {
+	got := Classify(errors.New("hosted MCP circuit breaker is open"))
+	if got.Kind != TransportAvailability || !got.Retryable {
+		t.Fatalf("classification = %#v", got)
+	}
+}
+
 func TestClassifyHostedErrors(t *testing.T) {
 	httpErr := &hosted.HTTPError{StatusCode: 403, Status: "403 Forbidden", Body: "quota policy exceeded"}
 	if got := Classify(httpErr); got.Kind != QuotaRatePolicy {

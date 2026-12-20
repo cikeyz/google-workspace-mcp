@@ -504,6 +504,25 @@ func (d *Dispatcher) callLocal(ctx context.Context, name string, args map[string
 	}
 }
 
+// CallReadOnly dispatches a canonical read tool, including hosted-only
+// capabilities that do not have a local REST implementation. Mutating tools
+// are rejected before either backend is contacted so application-level batch
+// callers cannot bypass the normal staged-write boundary.
+func (d *Dispatcher) CallReadOnly(ctx context.Context, name string, args map[string]any) (any, error) {
+	if d == nil {
+		return nil, ErrUnavailable
+	}
+	if manifest, err := registry.Load(); err == nil {
+		if capability, ok := manifest.HostedCapabilityByName(name); ok {
+			if capability.Mutability == "write" || capability.Mutability == "local_write" {
+				return nil, ErrWriteRequiresStage
+			}
+			return d.CallHostedCapability(ctx, capability, args)
+		}
+	}
+	return d.Call(ctx, name, args)
+}
+
 func (d *Dispatcher) CallHostedCapability(ctx context.Context, capability registry.UniqueHostedCapability, args map[string]any) (result any, err error) {
 	defer recoverDispatcherPanic(capability.ProposedName, &result, &err)
 	if d == nil || d.Hosted == nil {

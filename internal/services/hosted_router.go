@@ -3,10 +3,14 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/hosted"
 	"github.com/cikeyz/google-workspace-mcp/internal/registry"
@@ -18,14 +22,28 @@ import (
 type HostedRouter struct {
 	clients     map[string]*hosted.Client
 	descriptors map[string]registry.LegacyTool
+	schemaMu    sync.RWMutex
 	schemas     map[string]map[string]map[string]any
 	policy      HostedPolicy
+	callSlots   chan struct{}
+	circuitMu   sync.Mutex
+	circuits    map[string]hostedCircuit
 }
 
 type HostedPolicy struct {
 	MaxRetries             int
 	AllowQuotaRESTFallback bool
+	MaxConcurrent          int
+	CircuitThreshold       int
+	CircuitCooldown        time.Duration
 }
+
+type hostedCircuit struct {
+	failures int
+	openedAt time.Time
+}
+
+var ErrHostedCircuitOpen = fmt.Errorf("hosted MCP circuit breaker is open")
 
 // NewHostedRouter builds clients from the checked-in product endpoints. The
 // self endpoint is preferred for user-level access unless the operator selects
@@ -38,11 +56,22 @@ func NewHostedRouter(httpClient *http.Client, manifest *registry.Manifest) *Host
 		clients:     make(map[string]*hosted.Client),
 		descriptors: make(map[string]registry.LegacyTool),
 		schemas:     make(map[string]map[string]map[string]any),
+		circuits:    make(map[string]hostedCircuit),
 		policy: HostedPolicy{
 			MaxRetries:             2,
 			AllowQuotaRESTFallback: strings.EqualFold(os.Getenv("GOOGLE_WORKSPACE_MCP_QUOTA_REST_FALLBACK"), "true"),
+			MaxConcurrent:          positiveEnvInt("GOOGLE_WORKSPACE_MCP_HOSTED_MAX_CONCURRENCY", 16),
+			CircuitThreshold:       positiveEnvInt("GOOGLE_WORKSPACE_MCP_HOSTED_CIRCUIT_THRESHOLD", 3),
+			CircuitCooldown:        durationEnv("GOOGLE_WORKSPACE_MCP_HOSTED_CIRCUIT_COOLDOWN", 15*time.Second),
 		},
 	}
+	if router.policy.MaxConcurrent > 128 {
+		router.policy.MaxConcurrent = 128
+	}
+	if router.policy.CircuitThreshold > 20 {
+		router.policy.CircuitThreshold = 20
+	}
+	router.callSlots = make(chan struct{}, router.policy.MaxConcurrent)
 	if manifest == nil || strings.EqualFold(os.Getenv("GOOGLE_WORKSPACE_MCP_HOSTED_DISABLE"), "true") {
 		return router
 	}
@@ -69,26 +98,60 @@ func (r *HostedRouter) DiscoverSchemas(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var wg sync.WaitGroup
+	var errorMu sync.Mutex
 	var firstErr error
 	for endpoint, client := range r.clients {
-		tools, err := client.ListTools(ctx)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
+		endpoint, client := endpoint, client
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			response, err := r.callClient(ctx, client, "tools/list", nil)
+			if err != nil {
+				errorMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errorMu.Unlock()
+				return
 			}
-			continue
-		}
-		productSchemas := make(map[string]map[string]any, len(tools))
-		for _, tool := range tools {
-			if strings.TrimSpace(tool.Name) == "" || len(tool.InputSchema) == 0 {
-				continue
+			var result struct {
+				Tools []hosted.ToolSchema `json:"tools"`
 			}
-			productSchemas[tool.Name] = cloneSchema(tool.InputSchema)
-		}
-		if len(productSchemas) > 0 {
-			r.schemas[endpoint] = productSchemas
-		}
+			if len(response.Result) == 0 {
+				errorMu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("hosted MCP tools/list returned an empty result for %s", endpoint)
+				}
+				errorMu.Unlock()
+				return
+			}
+			if err := json.Unmarshal(response.Result, &result); err != nil {
+				errorMu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("decode hosted MCP tools/list for %s: %w", endpoint, err)
+				}
+				errorMu.Unlock()
+				return
+			}
+			productSchemas := make(map[string]map[string]any, len(result.Tools))
+			for _, tool := range result.Tools {
+				if strings.TrimSpace(tool.Name) == "" || len(tool.InputSchema) == 0 {
+					continue
+				}
+				productSchemas[tool.Name] = cloneSchema(tool.InputSchema)
+			}
+			if len(productSchemas) > 0 {
+				r.schemaMu.Lock()
+				r.schemas[endpoint] = productSchemas
+				r.schemaMu.Unlock()
+			}
+		}()
 	}
+	wg.Wait()
 	return firstErr
 }
 
@@ -104,11 +167,15 @@ func (r *HostedRouter) Schema(name string) (map[string]any, bool) {
 	}
 	for _, equivalent := range descriptor.Routing.HostedEquivalents {
 		for _, endpoint := range equivalent.Endpoints {
+			r.schemaMu.RLock()
 			if schemas, ok := r.schemas[equivalent.Product+endpoint]; ok {
 				if schema, ok := schemas[equivalent.Tool]; ok {
-					return cloneSchema(schema), true
+					result := cloneSchema(schema)
+					r.schemaMu.RUnlock()
+					return result, true
 				}
 			}
+			r.schemaMu.RUnlock()
 		}
 	}
 	return nil, false
@@ -120,11 +187,15 @@ func (r *HostedRouter) HostedSchema(capability registry.UniqueHostedCapability) 
 		return nil, false
 	}
 	for _, endpoint := range capability.Endpoints {
+		r.schemaMu.RLock()
 		if schemas, ok := r.schemas[capability.Product+endpoint]; ok {
 			if schema, ok := schemas[capability.UpstreamTool]; ok {
-				return cloneSchema(schema), true
+				result := cloneSchema(schema)
+				r.schemaMu.RUnlock()
+				return result, true
 			}
 		}
+		r.schemaMu.RUnlock()
 	}
 	return nil, false
 }
@@ -194,10 +265,10 @@ func (r *HostedRouter) callWithTranslation(ctx context.Context, descriptor regis
 				continue
 			}
 		}
-		response, err := client.Call(ctx, "tools/call", map[string]any{
+		response, err := r.callClient(ctx, client, "tools/call", map[string]any{
 			"name":      equivalent.Tool,
 			"arguments": hostedArgs,
-		}, hosted.RequestMetadata{})
+		})
 		if err != nil {
 			return nil, true, err
 		}
@@ -439,10 +510,10 @@ func (r *HostedRouter) CallCapability(ctx context.Context, capability registry.U
 		return nil, false, nil
 	}
 	args = hostedCapabilityArgs(capability.ProposedName, args)
-	response, err := client.Call(ctx, "tools/call", map[string]any{
+	response, err := r.callClient(ctx, client, "tools/call", map[string]any{
 		"name":      capability.UpstreamTool,
 		"arguments": args,
-	}, hosted.RequestMetadata{})
+	})
 	if err != nil {
 		return nil, true, err
 	}
@@ -573,4 +644,123 @@ func (r *HostedRouter) clientFor(equivalent registry.HostedEquivalent) (*hosted.
 		}
 	}
 	return nil, false
+}
+
+func (r *HostedRouter) callClient(ctx context.Context, client *hosted.Client, method string, params any) (hosted.Response, error) {
+	if r == nil || client == nil {
+		return hosted.Response{}, ErrUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	endpoint := r.endpointForClient(client)
+	if endpoint != "" && r.circuitIsOpen(endpoint) {
+		return hosted.Response{}, fmt.Errorf("%w: %s", ErrHostedCircuitOpen, endpoint)
+	}
+	if r.callSlots != nil {
+		select {
+		case r.callSlots <- struct{}{}:
+			defer func() { <-r.callSlots }()
+		case <-ctx.Done():
+			return hosted.Response{}, ctx.Err()
+		}
+	}
+	response, err := client.Call(ctx, method, params, hosted.RequestMetadata{})
+	if endpoint != "" {
+		r.recordCircuit(endpoint, err)
+	}
+	return response, err
+}
+
+func (r *HostedRouter) endpointForClient(client *hosted.Client) string {
+	for endpoint, candidate := range r.clients {
+		if candidate == client {
+			return endpoint
+		}
+	}
+	return ""
+}
+
+func (r *HostedRouter) circuitIsOpen(endpoint string) bool {
+	r.circuitMu.Lock()
+	defer r.circuitMu.Unlock()
+	circuit := r.circuits[endpoint]
+	if circuit.openedAt.IsZero() {
+		return false
+	}
+	if time.Since(circuit.openedAt) >= r.policy.CircuitCooldown {
+		delete(r.circuits, endpoint)
+		return false
+	}
+	return true
+}
+
+func (r *HostedRouter) recordCircuit(endpoint string, err error) {
+	r.circuitMu.Lock()
+	defer r.circuitMu.Unlock()
+	if err == nil {
+		delete(r.circuits, endpoint)
+		return
+	}
+	if !transientHostedError(err) {
+		return
+	}
+	circuit := r.circuits[endpoint]
+	if !circuit.openedAt.IsZero() && time.Since(circuit.openedAt) < r.policy.CircuitCooldown {
+		return
+	}
+	circuit.failures++
+	if circuit.failures >= r.policy.CircuitThreshold {
+		circuit.openedAt = time.Now()
+	}
+	r.circuits[endpoint] = circuit
+}
+
+func transientHostedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var transportErr *hosted.TransportError
+	if errors.As(err, &transportErr) {
+		return true
+	}
+	var httpErr *hosted.HTTPError
+	if errors.As(err, &httpErr) {
+		// Quota responses must retain their quota classification so the
+		// dispatcher cannot mistake a circuit-open response for transport
+		// availability and silently fall back to REST. Quota fallback is an
+		// explicit operator opt-in, while 5xx responses are safe to circuit.
+		return httpErr.StatusCode >= http.StatusInternalServerError
+	}
+	return false
+}
+
+func positiveEnvInt(name string, fallback int) int {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	return parsed
+}
+
+func durationEnv(name string, fallback time.Duration) time.Duration {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	duration, err := time.ParseDuration(value)
+	if err != nil || duration <= 0 {
+		return fallback
+	}
+	if duration > 10*time.Minute {
+		return 10 * time.Minute
+	}
+	return duration
 }

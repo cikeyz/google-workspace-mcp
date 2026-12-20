@@ -133,6 +133,11 @@ func ExchangeAuthCode(ctx context.Context, paths state.Paths, input string) erro
 	}
 	trimmedInput := strings.TrimSpace(input)
 	callbackURL := strings.HasPrefix(trimmedInput, "http://") || strings.HasPrefix(trimmedInput, "https://")
+	if callbackURL {
+		if err := validateCallbackRedirect(trimmedInput, pending.RedirectURI); err != nil {
+			return err
+		}
+	}
 	code, returnedState, grantedScopes, err := parseCallback(trimmedInput)
 	if err != nil {
 		return err
@@ -191,6 +196,24 @@ func ExchangeAuthCode(ctx context.Context, paths state.Paths, input string) erro
 		return fmt.Errorf("store OAuth token: %w", err)
 	}
 	_ = os.Remove(paths.PendingAuth)
+	return nil
+}
+
+// validateCallbackRedirect binds a pasted OAuth callback to the redirect URI
+// that created the pending PKCE flow. Query parameters are intentionally
+// ignored because Google adds code, state, and scope to the callback URL.
+func validateCallbackRedirect(callback, expected string) error {
+	callbackURL, err := url.Parse(callback)
+	if err != nil {
+		return fmt.Errorf("parse OAuth callback URL: %w", err)
+	}
+	expectedURL, err := url.Parse(expected)
+	if err != nil {
+		return fmt.Errorf("parse pending OAuth redirect URI: %w", err)
+	}
+	if callbackURL.Scheme != expectedURL.Scheme || callbackURL.Host != expectedURL.Host || callbackURL.EscapedPath() != expectedURL.EscapedPath() || callbackURL.Fragment != expectedURL.Fragment {
+		return errors.New("OAuth callback redirect URI mismatch, run auth-url again")
+	}
 	return nil
 }
 

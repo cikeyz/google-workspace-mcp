@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -19,7 +18,10 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 	}
 	for _, capability := range manifest.HostedBoundary.UniqueHostedOnlyCapabilities {
 		capability := capability
-		inputSchema := hostedOnlyInputSchema(dispatcher, capability)
+		if !toolAllowedByProfile(server.Exposure, capability.ProposedName) {
+			continue
+		}
+		inputSchema, schemaAvailable := hostedOnlySchema(dispatcher, capability)
 		title := hostedCapabilityTitle(capability.ProposedName)
 		if capability.Mutability == "write" {
 			inputSchema = addHostedWriteAcknowledgement(inputSchema)
@@ -38,24 +40,38 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 				DestructiveHint: &destructive,
 				OpenWorldHint:   &openWorld,
 			},
-			InputSchema: inputSchema,
+			InputSchema:  inputSchema,
+			OutputSchema: hostedOutputSchema(),
 		}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return hostedOnlyHandler(ctx, request, server, dispatcher, capability)
+			return hostedOnlyHandler(ctx, request, server, dispatcher, capability, schemaAvailable, inputSchema)
 		})
 	}
 	return nil
 }
 
+func hostedOutputSchema() map[string]any {
+	return map[string]any{
+		"$schema":              "https://json-schema.org/draft/2020-12/schema",
+		"type":                 []any{"object", "array", "string", "number", "boolean", "null"},
+		"additionalProperties": true,
+	}
+}
+
 func hostedOnlyInputSchema(dispatcher *services.Dispatcher, capability registry.UniqueHostedCapability) map[string]any {
-	static := map[string]any{"type": "object", "additionalProperties": true, "properties": map[string]any{}}
+	schema, _ := hostedOnlySchema(dispatcher, capability)
+	return schema
+}
+
+func hostedOnlySchema(dispatcher *services.Dispatcher, capability registry.UniqueHostedCapability) (map[string]any, bool) {
+	static := map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "properties": map[string]any{}}
 	if dispatcher == nil || dispatcher.Hosted == nil {
-		return static
+		return static, false
 	}
 	discovered, ok := dispatcher.Hosted.HostedSchema(capability)
 	if !ok || !validObjectInputSchema(discovered) {
-		return static
+		return static, false
 	}
-	return ensureObjectInputSchema(discovered)
+	return ensureObjectInputSchema(discovered), true
 }
 
 func validObjectInputSchema(schema map[string]any) bool {
@@ -89,7 +105,7 @@ func ensureObjectInputSchema(schema map[string]any) map[string]any {
 		result["properties"] = map[string]any{}
 	}
 	if _, exists := result["additionalProperties"]; !exists {
-		result["additionalProperties"] = true
+		result["additionalProperties"] = false
 	}
 	return result
 }
@@ -102,19 +118,32 @@ func hostedCapabilityTitle(name string) string {
 	return strings.Join(words, " ")
 }
 
-func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server *Server, dispatcher *services.Dispatcher, capability registry.UniqueHostedCapability) (result *mcp.CallToolResult, err error) {
+func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server *Server, dispatcher *services.Dispatcher, capability registry.UniqueHostedCapability, schemaAvailable bool, inputSchema map[string]any) (result *mcp.CallToolResult, err error) {
+	ctx, cancel := boundedToolContext(ctx)
+	defer cancel()
 	defer recoverToolPanic(capability.ProposedName, &result, &err)
 	arguments, err := rawArguments(request)
 	if err != nil {
-		return toolError(fmt.Errorf("%s: %w", capability.ProposedName, err)), nil
+		server.Staged.AuditToolCall(capability.ProposedName, "validation", "invalid_arguments", false)
+		return toolErrorFor(capability.ProposedName, fmt.Errorf("%s: %w", capability.ProposedName, err)), nil
+	}
+	if !schemaAvailable {
+		server.Staged.AuditToolCall(capability.ProposedName, "validation", "schema_unavailable", false)
+		return toolErrorFor(capability.ProposedName, fmt.Errorf("%s: hosted schema unavailable; enable hosted schema discovery before calling this tool", capability.ProposedName)), nil
+	}
+	if err := registry.ValidateInput(inputSchema, arguments); err != nil {
+		server.Staged.AuditToolCall(capability.ProposedName, "validation", "invalid_arguments", false)
+		return toolErrorFor(capability.ProposedName, fmt.Errorf("%s: invalid arguments: %w", capability.ProposedName, err)), nil
 	}
 	if capability.Mutability == "write" {
 		acknowledged, _ := arguments["destructive_acknowledged"].(bool)
 		if !acknowledged {
-			return toolError(fmt.Errorf("%s requires destructive_acknowledged=true before staging", capability.ProposedName)), nil
+			server.Staged.AuditToolCall(capability.ProposedName, "validation", "approval_required", false)
+			return toolErrorFor(capability.ProposedName, fmt.Errorf("%s requires destructive_acknowledged=true before staging", capability.ProposedName)), nil
 		}
 		if dispatcher == nil || dispatcher.Hosted == nil {
-			return toolError(services.ErrUnavailable), nil
+			server.Staged.AuditToolCall(capability.ProposedName, "hosted_mcp", "unavailable", false)
+			return toolErrorFor(capability.ProposedName, services.ErrUnavailable), nil
 		}
 		applyArguments := make(map[string]any, len(arguments))
 		for key, value := range arguments {
@@ -126,24 +155,32 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 			return dispatcher.CallHostedCapability(applyCtx, capability, applyArguments)
 		}
 		envelope, err := server.Staged.Stage(staging.Operation{
-			Tool:    capability.ProposedName,
-			Args:    arguments,
-			Preview: map[string]any{"tool": capability.ProposedName, "arguments": arguments},
-			Checks:  []string{"hosted capability is staged before commit", "hosted commit response must be unambiguous"},
-			Apply:   apply,
+			Tool:           capability.ProposedName,
+			Args:           arguments,
+			Preview:        map[string]any{"tool": capability.ProposedName, "arguments": arguments},
+			Checks:         []string{"hosted capability is staged before commit", "hosted commit response must be unambiguous"},
+			Risk:           "high",
+			Owner:          requestMetadataString(request, "principal"),
+			IdempotencyKey: requestMetadataString(request, "idempotency_key"),
+			Apply:          apply,
 		})
 		if err != nil {
-			return toolError(err), nil
+			server.Staged.AuditToolCall(capability.ProposedName, "staging", "stage_failed", false)
+			return toolErrorFor(capability.ProposedName, err), nil
 		}
+		server.Staged.AuditToolCall(capability.ProposedName, "staging", "staged", true)
 		return toolResult(envelope), nil
 	}
 	if dispatcher == nil {
-		return toolError(services.ErrUnavailable), nil
+		server.Staged.AuditToolCall(capability.ProposedName, "hosted_mcp", "unavailable", false)
+		return toolErrorFor(capability.ProposedName, services.ErrUnavailable), nil
 	}
 	value, callErr := dispatcher.CallHostedCapability(ctx, capability, arguments)
 	if callErr != nil {
-		return toolError(callErr), nil
+		server.Staged.AuditToolCall(capability.ProposedName, "hosted_mcp", "call_failed", false)
+		return toolErrorFor(capability.ProposedName, callErr), nil
 	}
+	server.Staged.AuditToolCall(capability.ProposedName, "hosted_mcp", "called", true)
 	return toolResult(value), nil
 }
 
@@ -171,12 +208,5 @@ func rawArguments(request *mcp.CallToolRequest) (map[string]any, error) {
 	if request == nil || request.Params == nil {
 		return nil, fmt.Errorf("request parameters are required")
 	}
-	arguments := map[string]any{}
-	if len(request.Params.Arguments) == 0 {
-		return arguments, nil
-	}
-	if err := json.Unmarshal(request.Params.Arguments, &arguments); err != nil {
-		return nil, fmt.Errorf("invalid arguments: %w", err)
-	}
-	return arguments, nil
+	return decodeObjectArguments(request.Params.Arguments)
 }

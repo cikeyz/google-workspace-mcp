@@ -118,6 +118,8 @@ func Classify(err error) *BackendError {
 	switch {
 	case strings.Contains(text, "unsupported") || strings.Contains(text, "not implemented") || strings.Contains(text, "method not found"):
 		return &BackendError{Kind: UnsupportedCapability, Message: err.Error(), Err: err}
+	case strings.Contains(text, "circuit breaker is open"):
+		return &BackendError{Kind: TransportAvailability, Message: err.Error(), Retryable: true, Err: err}
 	case strings.Contains(text, "elicitation") || strings.Contains(text, "user denied"):
 		return &BackendError{Kind: Elicitation, Message: err.Error(), Err: err}
 	case strings.Contains(text, "header mismatch") || strings.Contains(text, "json-rpc") || strings.Contains(text, "protocol"):

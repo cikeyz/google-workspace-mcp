@@ -20,6 +20,11 @@ func TestHostedOnlyWriteStagesAndCommitsThroughHostedRouter(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Fatal(err)
 		}
+		if request["method"] == "tools/list" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"create_draft","inputSchema":{"type":"object","properties":{"subject":{"type":"string"}},"required":["subject"],"additionalProperties":false}}]}}`))
+			return
+		}
 		if request["method"] != "tools/call" {
 			t.Fatalf("method = %v, want tools/call", request["method"])
 		}
@@ -49,6 +54,9 @@ func TestHostedOnlyWriteStagesAndCommitsThroughHostedRouter(t *testing.T) {
 		},
 	}
 	router := services.NewHostedRouter(http.DefaultClient, manifest)
+	if err := router.DiscoverSchemas(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	manager := staging.New(staging.DefaultTTL, staging.DefaultCapacity)
 	server := NewWithManagerAndDispatcher(manager, services.NewWithHosted(nil, router), nil)
 
@@ -132,7 +140,7 @@ func TestHostedOnlyInputSchemaRejectsMalformedDiscovery(t *testing.T) {
 		t.Fatal("array properties accepted as object schema")
 	}
 	result := ensureObjectInputSchema(map[string]any{"type": "object"})
-	if result["additionalProperties"] != true {
+	if result["additionalProperties"] != false {
 		t.Fatalf("additionalProperties = %#v", result["additionalProperties"])
 	}
 	if _, ok := result["properties"].(map[string]any); !ok {
