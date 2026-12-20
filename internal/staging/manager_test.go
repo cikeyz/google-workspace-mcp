@@ -559,7 +559,11 @@ func TestOwnerIsolationFiltersAndControls(t *testing.T) {
 
 func TestOwnerlessOperationCannotBeControlledByBoundCaller(t *testing.T) {
 	m := New(time.Hour, 4)
-	if _, err := m.Stage(Operation{ID: "ownerless-op", Tool: "write"}); err != nil {
+	applied := false
+	if _, err := m.Stage(Operation{ID: "ownerless-op", Tool: "write", Apply: func(context.Context) (any, error) {
+		applied = true
+		return "ok", nil
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := m.List("alice").Operations; len(got) != 0 {
@@ -570,6 +574,15 @@ func TestOwnerlessOperationCannotBeControlledByBoundCaller(t *testing.T) {
 	}
 	if _, err := m.Approve("ownerless-op", "alice"); !errors.Is(err, ErrOwner) {
 		t.Fatalf("bound caller approved ownerless operation = %v", err)
+	}
+	if result, err := m.CommitAs(context.Background(), "ownerless-op", "alice"); err != nil || !strings.Contains(result.Error, ErrOwner.Error()) {
+		t.Fatalf("bound caller committed ownerless operation = %#v, err = %v", result, err)
+	}
+	if applied {
+		t.Fatal("bound caller applied ownerless operation")
+	}
+	if _, err := m.CommitAs(context.Background(), "ownerless-op", ""); err != nil {
+		t.Fatalf("legacy ownerless commit = %v", err)
 	}
 }
 
