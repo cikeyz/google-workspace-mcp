@@ -15,6 +15,7 @@ import (
 
 	"github.com/cikeyz/google-workspace-mcp/internal/services"
 	"github.com/cikeyz/google-workspace-mcp/internal/staging"
+	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -60,6 +61,34 @@ func TestDaemonAuthHandler(t *testing.T) {
 				t.Fatalf("status = %d, want %d", response.Code, test.status)
 			}
 		})
+	}
+}
+
+func TestDaemonAuthHandlerAttachesStablePrincipal(t *testing.T) {
+	var first, second string
+	handler := daemonAuthHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		info := sdkauth.TokenInfoFromContext(r.Context())
+		if info == nil || info.UserID == "" {
+			t.Fatal("authenticated request did not carry a principal")
+		}
+		if first == "" {
+			first = info.UserID
+		} else {
+			second = info.UserID
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}), "secret-token")
+	for index := 0; index < 2; index++ {
+		request := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", nil)
+		request.Header.Set("Authorization", "Bearer secret-token")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusNoContent {
+			t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
+		}
+	}
+	if first == "" || first != second || strings.Contains(first, "secret-token") {
+		t.Fatalf("principal = %q and %q, want stable non-secret identity", first, second)
 	}
 }
 

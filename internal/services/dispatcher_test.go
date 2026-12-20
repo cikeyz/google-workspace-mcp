@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
+	"github.com/cikeyz/google-workspace-mcp/internal/hosted"
 	"github.com/cikeyz/google-workspace-mcp/internal/registry"
 )
 
@@ -102,6 +103,60 @@ func TestDriveSearchPageSizeOneUsesRESTPaginationPath(t *testing.T) {
 	}
 	if preferLocalDrivePagination("google_drive_recent", map[string]any{"max_results": 1}) {
 		t.Fatal("the narrow workaround must not affect other list tools")
+	}
+}
+
+func TestDriveSearchPageSizeOneBypassesHostedRouter(t *testing.T) {
+	var hostedCalls int
+	hostedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hostedCalls++
+		http.Error(w, "hosted path must be bypassed", http.StatusInternalServerError)
+	}))
+	defer hostedServer.Close()
+	localServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/drive/v3/files" {
+			t.Fatalf("local path = %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"files":[{"id":"local-file"}],"nextPageToken":"next"}`))
+	}))
+	defer localServer.Close()
+	descriptor := registry.LegacyTool{
+		Name:        "google_drive_search",
+		Mutability:  "read",
+		Annotations: registry.ToolAnnotations{ReadOnly: true},
+		Routing: registry.ToolRouting{
+			PreferredBackend: "hosted_mcp",
+			HostedEquivalents: []registry.HostedEquivalent{{
+				Product:   "drive",
+				Tool:      "search",
+				Endpoints: []string{"/mcp/v1"},
+			}},
+		},
+	}
+	hostedRouter := &HostedRouter{
+		clients: map[string]*hosted.Client{
+			"drive/mcp/v1": hosted.NewClient(hostedServer.URL, hosted.WithHTTPClient(hostedServer.Client())),
+		},
+		descriptors: map[string]registry.LegacyTool{"google_drive_search": descriptor},
+		schemas:     make(map[string]map[string]map[string]any),
+		circuits:    make(map[string]hostedCircuit),
+		policy:      HostedPolicy{MaxRetries: 1},
+		callSlots:   make(chan struct{}, 1),
+	}
+	api := googleapi.New(localServer.Client())
+	api.BaseURL = localServer.URL
+	dispatcher := NewWithHosted(api, hostedRouter)
+	result, err := dispatcher.Call(context.Background(), "google_drive_search", map[string]any{"max_results": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hostedCalls != 0 {
+		t.Fatalf("hosted call count = %d, want 0", hostedCalls)
+	}
+	items, ok := result.(map[string]any)["items"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("local result = %#v", result)
 	}
 }
 

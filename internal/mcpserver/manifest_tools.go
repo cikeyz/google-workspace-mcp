@@ -244,11 +244,10 @@ func mutationIdempotencyKey(request *mcp.CallToolRequest, arguments map[string]a
 	return metadataKey, nil
 }
 
-// requestOwner derives the caller binding used for staged writes. Explicit
-// principal metadata and MCP session IDs provide bindings when transports
-// expose them. Static bearer authentication currently proves possession of
-// the daemon token but does not attach a per-user principal. Empty identity
-// metadata preserves the legacy ownerless flow.
+// requestOwner derives the caller binding used for staged writes. The daemon's
+// bearer middleware attaches a stable hash principal to authenticated calls.
+// Explicit principal metadata and MCP session IDs provide bindings for local
+// transports. Empty identity metadata preserves the legacy ownerless flow.
 func requestOwner(request *mcp.CallToolRequest) string {
 	if request == nil {
 		return ""
