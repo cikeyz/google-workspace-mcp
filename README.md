@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="https://upload.wikimedia.org/wikipedia/commons/5/5f/Google_Workspace_Logo.svg" width="420" alt="Google Workspace">
-</p>
-
 <h1 align="center">Google Workspace MCP</h1>
 
 <p align="center">
