@@ -1,8 +1,7 @@
-<p align="center">
+<h1 align="center">
   <img src="https://upload.wikimedia.org/wikipedia/commons/5/5f/Google_Workspace_Logo.svg" width="360" alt="Google Workspace logo">
-</p>
-
-<h1 align="center">Workspace MCP for agents</h1>
+  <span style="display:inline-block; margin-left:18px; color:#8ab4f8; font-size:1.45em; font-weight:800; letter-spacing:0.08em; vertical-align:middle;">MCP</span>
+</h1>
 
 <p align="center">
   One agent-ready interface for Google Workspace across Gmail, Drive, Docs, Sheets, Slides, Calendar,
