@@ -7,10 +7,10 @@ The repository uses semantic version tags. The current release line is
 
 | Version | Development date | Milestone | Source | Artifacts |
 |---|---|---|---|---|
-| [Google Workspace MCP v3.1.1](releases/v3.1.1.md) | 2026-12-21 | Blind benchmark remediation, idempotency discoverability, stateless staged-list hardening, and Drive pagination safety | `v3.1.1` | Windows, Linux, and macOS archives with SHA-256 files |
-| [Google Workspace MCP v3.1.0](releases/v3.1.0.md) | 2026-12-21 | Agent-first safety, durable staged writes, Drive integrity, and telemetry | `v3.1.0` | Windows, Linux, and macOS archives with SHA-256 files |
-| [Google Workspace MCP v3.0.0](releases/v3.0.0.md) | 2026-12-19 | Native Go runtime, dual local transports, hosted MCP routing, and local REST fallback | `v3.0.0` (`f17e80f`) | Windows, Linux, and macOS archives with SHA-256 files (published 2026-12-19) |
-| [Google Workspace MCP v3.0.1](releases/v3.0.1.md) | 2026-12-20 | Prepared Go security patch and hosted routing hardening, superseded by v3.1.0 before a standalone tag | `v3.0.1` | Release note retained for migration history; no standalone tag |
+| [v3.1.1](releases/v3.1.1.md) | 2026-12-21 | Blind benchmark remediation, idempotency discoverability, stateless staged-list hardening, and Drive pagination safety | `v3.1.1` | Windows, Linux, and macOS archives with SHA-256 files |
+| [v3.1.0](releases/v3.1.0.md) | 2026-12-21 | Agent-first safety, durable staged writes, Drive integrity, and telemetry | `v3.1.0` | Windows, Linux, and macOS archives with SHA-256 files |
+| [v3.0.0](releases/v3.0.0.md) | 2026-12-19 | Native Go runtime, dual local transports, hosted MCP routing, and local REST fallback | `v3.0.0` (`f17e80f`) | Windows, Linux, and macOS archives with SHA-256 files (published 2026-12-19) |
+| [v3.0.1](releases/v3.0.1.md) | 2026-12-20 | Prepared Go security patch and hosted routing hardening, superseded by v3.1.0 before a standalone tag | `v3.0.1` | Release note retained for migration history; no standalone tag |
 
 ## Version sources
 

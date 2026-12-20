@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="https://upload.wikimedia.org/wikipedia/commons/5/5f/Google_Workspace_Logo.svg" width="420" alt="Google Workspace">
+  <img src="https://upload.wikimedia.org/wikipedia/commons/5/5f/Google_Workspace_Logo.svg" width="360" alt="Google Workspace logo">
 </p>
 
-<h1 align="center">Google Workspace MCP</h1>
+<h1 align="center">Workspace MCP for agents</h1>
 
 <p align="center">
-  One agent-ready MCP server for Gmail, Drive, Docs, Sheets, Slides, Calendar,
+  One agent-ready interface for Google Workspace across Gmail, Drive, Docs, Sheets, Slides, Calendar,
   Chat, Meet, Forms, Contacts, and Tasks.
 </p>
 
