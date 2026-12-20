@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "source": {
     "server_name": "google-workspace",
-    "release_version": "3.0.1",
+    "release_version": "3.1.0",
     "runtime_version": "go-1.27.5",
     "source_file": "internal/registry/manifest.json",
     "generator": "go:embed"
@@ -1900,7 +1900,7 @@
           "required": true
         },
         {
-          "name": "text_content",
+          "name": "content",
           "type": "str",
           "required": false,
           "default": ""
@@ -2556,7 +2556,7 @@
           "required": true
         },
         {
-          "name": "local_path",
+          "name": "source",
           "type": "str",
           "required": true
         },
@@ -3215,7 +3215,7 @@
       "return_type": "dict",
       "parameters": [
         {
-          "name": "local_path",
+          "name": "source",
           "type": "str",
           "required": true
         },

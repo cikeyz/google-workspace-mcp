@@ -2,8 +2,11 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -349,6 +352,19 @@ func TestDrivePermissionsPaginateWithSafetyCap(t *testing.T) {
 	}
 }
 
+func TestDrivePermissionsRejectsDuplicatePageToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"permissions":[],"nextPageToken":"same"}`))
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	_, err := New(api).Call(context.Background(), "google_drive_permissions", map[string]any{"file_id": "file-1"})
+	if err == nil || !strings.Contains(err.Error(), "duplicate page token") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestDriveMutationInputsFailClosed(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/drive/v3/files/folder-1" {
@@ -387,5 +403,87 @@ func TestDriveMutationInputsFailClosed(t *testing.T) {
 	}
 	if _, err := dispatcher.Apply(context.Background(), "google_drive_copy", map[string]any{"file_id": "folder-1"}); err == nil || !strings.Contains(err.Error(), "does not copy folders") {
 		t.Fatalf("folder copy err = %v", err)
+	}
+}
+
+func TestDriveCreateFileUsesCanonicalContentAndVerifiesReadback(t *testing.T) {
+	content := []byte("hello")
+	digest := sha256.Sum256(content)
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/drive/v3/files":
+			var metadata map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&metadata); err != nil {
+				t.Fatal(err)
+			}
+			if metadata["name"] != "notes.txt" || metadata["mimeType"] != "text/plain" {
+				t.Fatalf("metadata = %#v", metadata)
+			}
+			w.Header().Set("Location", server.URL+"/upload-session")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/upload-session":
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != string(content) {
+				t.Fatalf("uploaded content = %q", body)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"file-1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/drive/v3/files/file-1":
+			if !strings.Contains(r.URL.Query().Get("fields"), "sha256Checksum") {
+				t.Fatalf("readback fields = %q", r.URL.Query().Get("fields"))
+			}
+			_, _ = w.Write([]byte(`{"id":"file-1","size":"5","sha256Checksum":"` + hex.EncodeToString(digest[:]) + `","mimeType":"text/plain"}`))
+		default:
+			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	api := googleapi.New(client)
+	api.BaseURL = server.URL
+	result, err := New(api).Apply(context.Background(), "google_drive_create_file", map[string]any{
+		"name":      "notes.txt",
+		"content":   string(content),
+		"mime_type": "text/plain",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := result.(map[string]any)
+	if object["content_verified"] != true || object["size"] != len(content) {
+		t.Fatalf("result = %#v", object)
+	}
+}
+
+func TestDriveContentReadbackFailureIsUnknownOutcome(t *testing.T) {
+	content := []byte("hello")
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/drive/v3/files":
+			w.Header().Set("Location", server.URL+"/upload-session")
+		case r.Method == http.MethodPut && r.URL.Path == "/upload-session":
+			_, _ = w.Write([]byte(`{"id":"file-1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/drive/v3/files/file-1":
+			_, _ = w.Write([]byte(`{"id":"file-1","size":"4","sha256Checksum":"bad","mimeType":"text/plain"}`))
+		default:
+			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: rewriteGoogleHosts{base: server.URL, next: http.DefaultTransport}}
+	api := googleapi.New(client)
+	api.BaseURL = server.URL
+	_, err := New(api).Apply(context.Background(), "google_drive_create_file", map[string]any{
+		"name":      "notes.txt",
+		"content":   string(content),
+		"mime_type": "text/plain",
+	})
+	if err == nil || !errors.Is(err, staging.ErrUnknownOutcome) {
+		t.Fatalf("err = %v, want unknown outcome", err)
 	}
 }

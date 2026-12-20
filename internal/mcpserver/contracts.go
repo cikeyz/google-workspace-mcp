@@ -8,8 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cikeyz/google-workspace-mcp/internal/fallback"
+	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
+	"github.com/cikeyz/google-workspace-mcp/internal/hosted"
 	"github.com/cikeyz/google-workspace-mcp/internal/registry"
 	"github.com/cikeyz/google-workspace-mcp/internal/services"
+	"github.com/cikeyz/google-workspace-mcp/internal/staging"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -33,6 +37,20 @@ type toolErrorEnvelope struct {
 	Operation         string `json:"operation,omitempty"`
 	Backend           string `json:"backend,omitempty"`
 }
+
+const (
+	toolErrorInvalidArgument   = "INVALID_ARGUMENT"
+	toolErrorNotFound          = "NOT_FOUND"
+	toolErrorPermissionDenied  = "PERMISSION_DENIED"
+	toolErrorRateLimited       = "RATE_LIMITED"
+	toolErrorApprovalRequired  = "APPROVAL_REQUIRED"
+	toolErrorUnknownWrite      = "UNKNOWN_WRITE_OUTCOME"
+	toolErrorInternal          = "INTERNAL_ERROR"
+	toolErrorUnavailable       = "UPSTREAM_UNAVAILABLE"
+	toolErrorTimeout           = "TIMEOUT"
+	toolErrorCancelled         = "CANCELLED"
+	toolErrorSchemaUnavailable = "SCHEMA_UNAVAILABLE"
+)
 
 func toolError(err error) *mcp.CallToolResult { return toolErrorFor("", err) }
 
@@ -65,37 +83,55 @@ func classifyToolError(operation string, err error) toolErrorEnvelope {
 		message = err.Error()
 	}
 	lower := strings.ToLower(message)
-	envelope := toolErrorEnvelope{Code: "INTERNAL_ERROR", Message: message, Operation: operation}
+	envelope := toolErrorEnvelope{Code: toolErrorInternal, Message: message, Operation: operation}
 	switch {
+	case strings.Contains(lower, "tool output validation failed"):
+		// The server produced a value that violated its own advertised
+		// contract. This is an internal defect, not caller input.
+		envelope.Code = toolErrorInternal
 	case strings.Contains(lower, "schema unavailable"):
-		envelope.Code = "SCHEMA_UNAVAILABLE"
+		envelope.Code = toolErrorSchemaUnavailable
 		envelope.Retryable = true
+	case errors.Is(err, staging.ErrUnknownOutcome):
+		envelope.Code = toolErrorUnknownWrite
+	case errors.Is(err, staging.ErrNotFound):
+		envelope.Code = toolErrorNotFound
+	case errors.Is(err, staging.ErrDuplicate):
+		envelope.Code = toolErrorInvalidArgument
+	case errors.Is(err, staging.ErrOwner):
+		envelope.Code = toolErrorPermissionDenied
+	case errors.Is(err, services.ErrWriteRequiresStage):
+		envelope.Code = toolErrorApprovalRequired
 	case errors.Is(err, services.ErrHostedCircuitOpen) || strings.Contains(lower, "circuit breaker is open"):
-		envelope.Code = "UPSTREAM_UNAVAILABLE"
+		envelope.Code = toolErrorUnavailable
 		envelope.Retryable = true
-	case strings.Contains(lower, "unknown outcome") || strings.Contains(lower, "remote mutation outcome"):
-		envelope.Code = "UNKNOWN_WRITE_OUTCOME"
-	case strings.Contains(lower, "belongs to a different owner") || strings.Contains(lower, "permission denied"):
-		envelope.Code = "PERMISSION_DENIED"
-	case strings.Contains(lower, "invalid arguments"), strings.Contains(lower, "request parameters are required"), strings.Contains(lower, "unknown field"), strings.Contains(lower, "expected "), strings.Contains(lower, " is required"), strings.Contains(lower, "must be "), strings.Contains(lower, "maximum is"), strings.Contains(lower, "duplicated in the batch"):
-		envelope.Code = "INVALID_ARGUMENT"
-	case strings.Contains(lower, "destructive_acknowledged"), strings.Contains(lower, "approval required"), strings.Contains(lower, "must be staged"):
-		envelope.Code = "APPROVAL_REQUIRED"
-	case strings.Contains(lower, "quota"), strings.Contains(lower, "rate limit"), strings.Contains(lower, "too many requests"), strings.Contains(lower, "http 429"), strings.Contains(lower, " 429 "):
-		envelope.Code = "RATE_LIMITED"
-		envelope.Retryable = true
-	case strings.Contains(lower, "http 401"), strings.Contains(lower, "http 403"), strings.Contains(lower, "unauthorized"), strings.Contains(lower, "forbidden"), strings.Contains(lower, "permission denied"):
-		envelope.Code = "PERMISSION_DENIED"
-	case strings.Contains(lower, "http 400"), strings.Contains(lower, "http 422"), strings.Contains(lower, "bad request"):
-		envelope.Code = "INVALID_ARGUMENT"
-	case errors.Is(err, services.ErrUnavailable), strings.Contains(lower, "unavailable"):
-		envelope.Code = "UPSTREAM_UNAVAILABLE"
-		envelope.Retryable = true
+	case classifyAPIError(&envelope, err):
+		return envelope
 	case errors.Is(err, context.DeadlineExceeded), strings.Contains(lower, "deadline exceeded"):
-		envelope.Code = "TIMEOUT"
+		envelope.Code = toolErrorTimeout
 		envelope.Retryable = true
 	case errors.Is(err, context.Canceled), strings.Contains(lower, "context canceled"):
-		envelope.Code = "CANCELLED"
+		envelope.Code = toolErrorCancelled
+	case errors.Is(err, services.ErrUnavailable), strings.Contains(lower, "unavailable"):
+		envelope.Code = toolErrorUnavailable
+		envelope.Retryable = true
+	case classifyFallbackError(&envelope, err):
+		return envelope
+	case strings.Contains(lower, "unknown outcome") || strings.Contains(lower, "remote mutation outcome"):
+		envelope.Code = toolErrorUnknownWrite
+	case strings.Contains(lower, "approval required"), strings.Contains(lower, "destructive_acknowledged"), strings.Contains(lower, "must be staged"):
+		envelope.Code = toolErrorApprovalRequired
+	case strings.Contains(lower, "deprecated field"), strings.Contains(lower, "invalid arguments"), strings.Contains(lower, "request parameters are required"), strings.Contains(lower, "unknown field"), strings.Contains(lower, "expected "), strings.Contains(lower, " is required"), strings.Contains(lower, "must be "), strings.Contains(lower, "maximum is"), strings.Contains(lower, "duplicated in the batch"):
+		envelope.Code = toolErrorInvalidArgument
+	case strings.Contains(lower, "not found") && !strings.Contains(lower, "method not found"):
+		envelope.Code = toolErrorNotFound
+	case strings.Contains(lower, "belongs to a different owner") || strings.Contains(lower, "permission denied") || strings.Contains(lower, "forbidden") || strings.Contains(lower, "unauthorized"):
+		envelope.Code = toolErrorPermissionDenied
+	case strings.Contains(lower, "quota"), strings.Contains(lower, "rate limit"), strings.Contains(lower, "too many requests"), strings.Contains(lower, "http 429"), strings.Contains(lower, " 429 "):
+		envelope.Code = toolErrorRateLimited
+		envelope.Retryable = true
+	case strings.Contains(lower, "http 400"), strings.Contains(lower, "http 422"), strings.Contains(lower, "bad request"):
+		envelope.Code = toolErrorInvalidArgument
 	}
 	var retry interface{ RetryAfterDuration() time.Duration }
 	if errors.As(err, &retry) {
@@ -107,8 +143,96 @@ func classifyToolError(operation string, err error) toolErrorEnvelope {
 	return envelope
 }
 
+func classifyAPIError(envelope *toolErrorEnvelope, err error) bool {
+	var apiErr *googleapi.APIError
+	if !errors.As(err, &apiErr) || apiErr == nil {
+		var hostedErr *hosted.HTTPError
+		if !errors.As(err, &hostedErr) || hostedErr == nil {
+			return false
+		}
+		return classifyHTTPStatus(envelope, hostedErr.StatusCode)
+	}
+	switch {
+	case apiErr.Status == 404:
+		envelope.Code = toolErrorNotFound
+	case apiErr.Status == 401 || apiErr.Status == 403:
+		if apiErr.Status == 403 && (strings.Contains(strings.ToLower(apiErr.Reason), "quota") || strings.Contains(strings.ToLower(apiErr.Message), "rate")) {
+			envelope.Code = toolErrorRateLimited
+			envelope.Retryable = true
+		} else {
+			envelope.Code = toolErrorPermissionDenied
+		}
+	case apiErr.Status == 429:
+		envelope.Code = toolErrorRateLimited
+		envelope.Retryable = true
+	case apiErr.Status == 400 || apiErr.Status == 422:
+		envelope.Code = toolErrorInvalidArgument
+	case apiErr.Status >= 500 && apiErr.Status <= 599:
+		envelope.Code = toolErrorUnavailable
+		envelope.Retryable = true
+	default:
+		return false
+	}
+	return true
+}
+
+func classifyHTTPStatus(envelope *toolErrorEnvelope, status int) bool {
+	switch {
+	case status == 404:
+		envelope.Code = toolErrorNotFound
+	case status == 401 || status == 403:
+		envelope.Code = toolErrorPermissionDenied
+	case status == 429:
+		envelope.Code = toolErrorRateLimited
+		envelope.Retryable = true
+	case status == 400 || status == 422:
+		envelope.Code = toolErrorInvalidArgument
+	case status >= 500 && status <= 599:
+		envelope.Code = toolErrorUnavailable
+		envelope.Retryable = true
+	default:
+		return false
+	}
+	return true
+}
+
+func classifyFallbackError(envelope *toolErrorEnvelope, err error) bool {
+	classified := fallback.Classify(err)
+	if classified == nil {
+		return false
+	}
+	switch classified.Kind {
+	case fallback.Argument:
+		envelope.Code = toolErrorInvalidArgument
+	case fallback.Authentication:
+		envelope.Code = toolErrorPermissionDenied
+	case fallback.QuotaRatePolicy:
+		envelope.Code = toolErrorRateLimited
+		envelope.Retryable = true
+	case fallback.TransportAvailability:
+		envelope.Code = toolErrorUnavailable
+		envelope.Retryable = true
+	default:
+		return false
+	}
+	return true
+}
+
 func outputSchemaFor(descriptor registry.LegacyTool) map[string]any {
 	base := map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema"}
+	if descriptor.Name == "google_auth_status" {
+		return map[string]any{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"type":    "object",
+			"properties": map[string]any{
+				"authenticated": map[string]any{"type": "boolean"},
+				"backend":       map[string]any{"type": "string"},
+				"error":         map[string]any{"type": "string"},
+			},
+			"required":             []string{"authenticated", "backend"},
+			"additionalProperties": true,
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(descriptor.ReturnType)) {
 	case "list", "array":
 		base["type"] = "array"

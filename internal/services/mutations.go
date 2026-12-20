@@ -16,6 +16,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -439,8 +441,15 @@ func (d *Dispatcher) driveCopy(ctx context.Context, args map[string]any) (any, e
 }
 
 func (d *Dispatcher) driveCreateFile(ctx context.Context, args map[string]any) (any, error) {
-	content := []byte(stringArg(args, "text_content", ""))
-	return d.driveMultipart(ctx, "", args, content, stringArg(args, "mime_type", "text/plain"))
+	content, err := driveInlineContent(args)
+	if err != nil {
+		return nil, err
+	}
+	mimeType := strings.TrimSpace(stringArg(args, "mime_type", "text/plain"))
+	if mimeType == "" {
+		return nil, errors.New("mime_type is required")
+	}
+	return d.driveMultipart(ctx, "", args, content, mimeType)
 }
 
 func (d *Dispatcher) driveCreateFolder(ctx context.Context, args map[string]any) (any, error) {
@@ -583,12 +592,13 @@ func (d *Dispatcher) driveReplaceContent(ctx context.Context, args map[string]an
 	if err != nil {
 		return nil, err
 	}
-	source, err := d.openUploadFile(stringArg(args, "local_path", ""))
+	path := driveSourcePath(args)
+	source, err := d.openUploadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("open local_path: %w", err)
+		return nil, fmt.Errorf("open source: %w", err)
 	}
 	defer source.file.Close()
-	contentType := uploadMIMEType(stringArg(args, "name", stringArg(args, "local_path", "")))
+	contentType := uploadMIMEType(stringArg(args, "name", path))
 	result, err := d.API.ResumableUploadReader(ctx, http.MethodPatch, "https://www.googleapis.com/upload/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "keepRevisionForever": {boolString(args, "keep_revision_forever", false)}, "fields": {"*"}}, map[string]any{}, contentType, source.file, source.size)
 	if err != nil {
 		return nil, err
@@ -597,10 +607,14 @@ func (d *Dispatcher) driveReplaceContent(ctx context.Context, args map[string]an
 		result = map[string]any{}
 	}
 	if err := verifyDriveChecksum(result, source.digest[:]); err != nil {
+		return nil, unknownDriveWriteError(err)
+	}
+	if err := d.verifyDriveContentReadback(ctx, stringArg(args, "file_id", ""), source.size, source.digest[:], ""); err != nil {
 		return nil, err
 	}
 	result["sha256"] = hex.EncodeToString(source.digest[:])
 	result["size"] = source.size
+	result["content_verified"] = true
 	return result, nil
 }
 
@@ -731,10 +745,10 @@ func driveParentIDs(raw string) []string {
 }
 
 func (d *Dispatcher) driveUpload(ctx context.Context, args map[string]any) (any, error) {
-	path := stringArg(args, "local_path", "")
+	path := driveSourcePath(args)
 	source, err := d.openUploadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("open local_path: %w", err)
+		return nil, fmt.Errorf("open source: %w", err)
 	}
 	defer source.file.Close()
 	name := stringArg(args, "name", filepath.Base(path))
@@ -758,10 +772,18 @@ func (d *Dispatcher) driveUpload(ctx context.Context, args map[string]any) (any,
 		result = map[string]any{}
 	}
 	if err := verifyDriveChecksum(result, source.digest[:]); err != nil {
+		return nil, unknownDriveWriteError(err)
+	}
+	fileID := stringArg(result, "id", stringArg(args, "__allocated_file_id", ""))
+	if fileID == "" {
+		return nil, unknownDriveWriteError(errors.New("Drive upload response did not include a file ID for content readback"))
+	}
+	if err := d.verifyDriveContentReadback(ctx, fileID, source.size, source.digest[:], contentType); err != nil {
 		return nil, err
 	}
 	result["sha256"] = hex.EncodeToString(source.digest[:])
 	result["size"] = source.size
+	result["content_verified"] = true
 	return result, nil
 }
 
@@ -797,11 +819,121 @@ func (d *Dispatcher) driveMultipart(ctx context.Context, fileID string, args map
 	}
 	digest := sha256.Sum256(data)
 	if err := verifyDriveChecksum(result, digest[:]); err != nil {
+		return nil, unknownDriveWriteError(err)
+	}
+	readbackID := stringArg(result, "id", stringArg(args, "__allocated_file_id", fileID))
+	if readbackID == "" {
+		return nil, unknownDriveWriteError(errors.New("Drive create response did not include a file ID for content readback"))
+	}
+	if err := d.verifyDriveContentReadback(ctx, readbackID, int64(len(data)), digest[:], mimeType); err != nil {
 		return nil, err
 	}
 	result["sha256"] = hex.EncodeToString(digest[:])
 	result["size"] = len(data)
+	result["content_verified"] = true
 	return result, nil
+}
+
+func driveInlineContent(args map[string]any) ([]byte, error) {
+	contentValue, hasContent := args["content"]
+	legacyValue, hasLegacy := args["text_content"]
+	if hasContent && hasLegacy && contentValue != nil && legacyValue != nil && !reflect.DeepEqual(contentValue, legacyValue) {
+		return nil, errors.New("content and text_content must match when both are supplied")
+	}
+	value := contentValue
+	if !hasContent || value == nil {
+		value = legacyValue
+	}
+	if value == nil {
+		return []byte{}, nil
+	}
+	switch typed := value.(type) {
+	case string:
+		data := []byte(typed)
+		if len(data) > 5*1024*1024 {
+			return nil, errors.New("inline Drive content exceeds 5 MB; use google_drive_upload")
+		}
+		return data, nil
+	case []byte:
+		data := append([]byte(nil), typed...)
+		if len(data) > 5*1024*1024 {
+			return nil, errors.New("inline Drive content exceeds 5 MB; use google_drive_upload")
+		}
+		return data, nil
+	default:
+		return nil, errors.New("content must be a UTF-8 string")
+	}
+}
+
+func driveSourcePath(args map[string]any) string {
+	if path := strings.TrimSpace(stringArg(args, "source", "")); path != "" {
+		return path
+	}
+	return strings.TrimSpace(stringArg(args, "local_path", ""))
+}
+
+func unknownDriveWriteError(err error) error {
+	if err == nil || errors.Is(err, staging.ErrUnknownOutcome) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", staging.ErrUnknownOutcome, err)
+}
+
+func (d *Dispatcher) verifyDriveContentReadback(ctx context.Context, fileID string, expectedSize int64, expectedDigest []byte, expectedMIME string) error {
+	metadata, err := d.get(ctx, "/drive/v3/files/"+url.PathEscape(fileID), url.Values{
+		"supportsAllDrives": {"true"},
+		"fields":            {"id,size,sha256Checksum,mimeType"},
+	})
+	if err != nil {
+		return unknownDriveWriteError(fmt.Errorf("Drive content readback failed: %w", err))
+	}
+	actualSize, ok := driveMetadataSize(metadata["size"])
+	if !ok {
+		return unknownDriveWriteError(errors.New("Drive content readback omitted size"))
+	}
+	if actualSize != expectedSize {
+		return unknownDriveWriteError(fmt.Errorf("Drive content length mismatch: expected %d, got %d", expectedSize, actualSize))
+	}
+	actualChecksum := strings.TrimSpace(stringArg(metadata, "sha256Checksum", ""))
+	expectedChecksum := hex.EncodeToString(expectedDigest)
+	if actualChecksum == "" {
+		return unknownDriveWriteError(errors.New("Drive content readback omitted sha256Checksum"))
+	}
+	if !strings.EqualFold(actualChecksum, expectedChecksum) {
+		return unknownDriveWriteError(fmt.Errorf("Drive content checksum mismatch: expected %s, got %s", expectedChecksum, actualChecksum))
+	}
+	if expectedMIME != "" {
+		actualMIME := strings.TrimSpace(stringArg(metadata, "mimeType", ""))
+		if actualMIME == "" {
+			return unknownDriveWriteError(errors.New("Drive content readback omitted mimeType"))
+		}
+		if actualMIME != expectedMIME {
+			return unknownDriveWriteError(fmt.Errorf("Drive content MIME mismatch: expected %s, got %s", expectedMIME, actualMIME))
+		}
+	}
+	return nil
+}
+
+func driveMetadataSize(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
+		return parsed, err == nil && parsed >= 0
+	case float64:
+		if typed < 0 || typed != float64(int64(typed)) {
+			return 0, false
+		}
+		return int64(typed), true
+	case int:
+		return int64(typed), typed >= 0
+	case int64:
+		return typed, typed >= 0
+	case json.Number:
+		parsed, err := strconv.ParseInt(typed.String(), 10, 64)
+		return parsed, err == nil && parsed >= 0
+	default:
+		return 0, false
+	}
 }
 
 func verifyDriveChecksum(result map[string]any, digest []byte) error {

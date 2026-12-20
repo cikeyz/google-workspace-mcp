@@ -80,6 +80,9 @@ func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any)
 		if !boolArg(args, "replace_acknowledged", false) {
 			return errors.New("replace_acknowledged must be true")
 		}
+		if driveSourcePath(args) == "" {
+			return errors.New("source or local_path is required")
+		}
 	case "google_drive_revision_pin":
 		if !boolArg(args, "keep_forever_acknowledged", false) {
 			return errors.New("keep_forever_acknowledged must be true")
@@ -108,9 +111,24 @@ func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any)
 			return errors.New("deck-wide replaceAllText requires deck_wide_acknowledged=true or pageObjectIds")
 		}
 	case "google_drive_upload":
-		path := stringArg(args, "local_path", "")
+		path := driveSourcePath(args)
 		if path == "" {
-			return errors.New("local_path is required")
+			return errors.New("source or local_path is required")
+		}
+	case "google_drive_create_file":
+		if strings.TrimSpace(stringArg(args, "name", "")) == "" {
+			return errors.New("name is required")
+		}
+		if _, hasCanonicalContent := args["content"]; hasCanonicalContent {
+			if _, hasMIME := args["mime_type"]; !hasMIME {
+				return errors.New("mime_type is required when content is supplied")
+			}
+		}
+		if raw, exists := args["mime_type"]; exists && raw != nil {
+			mimeType, ok := raw.(string)
+			if !ok || strings.TrimSpace(mimeType) == "" {
+				return errors.New("mime_type must be a non-empty string")
+			}
 		}
 	}
 	return nil
@@ -266,6 +284,9 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 	if d == nil || d.API == nil {
 		return nil, ErrUnavailable
 	}
+	if err := validatePaginationArgs(name, args); err != nil {
+		return nil, err
+	}
 	if isMutationTool(name) {
 		return nil, ErrWriteRequiresStage
 	}
@@ -285,13 +306,20 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 					break
 				}
 				if err == nil {
-					normalized := normalizeLegacyResult(name, args, result)
+					normalized, normalizeErr := finalizeReadResult(name, args, result)
+					if normalizeErr != nil {
+						return nil, normalizeErr
+					}
 					if descriptor.Annotations.ReadOnly && isListTool(name) && !hasListEnvelope(normalized) {
 						local, localErr := d.callLocal(ctx, name, args)
 						if localErr != nil {
 							return nil, fmt.Errorf("hosted MCP %s returned no list items and local fallback failed: %w", name, localErr)
 						}
-						return attachLocalProvenance(normalizeLegacyResult(name, args, local), "hosted_malformed_result"), nil
+						localResult, localNormalizeErr := finalizeReadResult(name, args, local)
+						if localNormalizeErr != nil {
+							return nil, localNormalizeErr
+						}
+						return attachLocalProvenance(localResult, "hosted_malformed_result"), nil
 					}
 					return normalized, nil
 				}
@@ -332,12 +360,111 @@ func (d *Dispatcher) Call(ctx context.Context, name string, args map[string]any)
 			}
 			if lastErr != nil {
 				result, err := d.callLocalAfterHostedFailure(ctx, name, args, descriptor, lastErr)
-				return normalizeLegacyResult(name, args, result), err
+				if err != nil {
+					return nil, err
+				}
+				return finalizeReadResult(name, args, result)
 			}
 		}
 	}
 	result, err = d.callLocal(ctx, name, args)
-	return normalizeLegacyResult(name, args, result), err
+	if err != nil {
+		return nil, err
+	}
+	return finalizeReadResult(name, args, result)
+}
+
+// finalizeReadResult keeps hosted and REST reads on the same cursor contract.
+// Google occasionally returns the input cursor again after a partial or stale
+// response. Returning an error here prevents an agent from looping forever or
+// duplicating a page while keeping the canonical legacy tool name unchanged.
+func finalizeReadResult(name string, args map[string]any, result any) (any, error) {
+	normalized := normalizeLegacyResult(name, args, result)
+	if err := rejectRepeatedPageToken(name, args, normalized); err != nil {
+		return nil, err
+	}
+	return normalized, nil
+}
+
+func rejectRepeatedPageToken(name string, args map[string]any, result any) error {
+	if !isListTool(name) || args == nil {
+		return nil
+	}
+	input, _ := args["page_token"].(string)
+	if input == "" {
+		return nil
+	}
+	object, ok := result.(map[string]any)
+	if !ok {
+		return nil
+	}
+	output, _ := object["next_page_token"].(string)
+	if output != "" && output == input {
+		return fmt.Errorf("pagination cursor repeated for %s: %q", name, input)
+	}
+	return nil
+}
+
+func validatePaginationArgs(name string, args map[string]any) error {
+	if !isListTool(name) || args == nil {
+		return nil
+	}
+	if raw, exists := args["page_token"]; exists && raw != nil {
+		token, ok := raw.(string)
+		if !ok {
+			return errors.New("page_token must be a string")
+		}
+		if len(token) > 2048 {
+			return errors.New("page_token must be no more than 2048 characters")
+		}
+		for _, character := range token {
+			if character < 0x20 || character == 0x7f {
+				return errors.New("page_token contains a control character; use next_page_token verbatim from a prior call")
+			}
+		}
+	}
+	if raw, exists := args["max_results"]; exists && raw != nil {
+		value, ok := paginationInt(raw)
+		if !ok || value < 1 {
+			return errors.New("max_results must be a positive integer")
+		}
+	}
+	return nil
+}
+
+func paginationInt(value any) (int, bool) {
+	switch typed := value.(type) {
+	case int:
+		return typed, true
+	case int8:
+		return int(typed), true
+	case int16:
+		return int(typed), true
+	case int32:
+		return int(typed), true
+	case int64:
+		return int(typed), true
+	case uint:
+		return int(typed), uint64(typed) <= uint64(^uint(0)>>1)
+	case uint8:
+		return int(typed), true
+	case uint16:
+		return int(typed), true
+	case uint32:
+		return int(typed), uint64(typed) <= uint64(^uint(0)>>1)
+	case uint64:
+		return int(typed), typed <= uint64(^uint(0)>>1)
+	case float64:
+		if typed != float64(int(typed)) {
+			return 0, false
+		}
+		return int(typed), true
+	case json.Number:
+		parsed, err := strconv.Atoi(typed.String())
+		return parsed, err == nil
+	default:
+		return 0, false
+	}
 }
 
 func isListTool(name string) bool {

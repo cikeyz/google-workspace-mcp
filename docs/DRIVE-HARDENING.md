@@ -42,7 +42,7 @@ settings match the documentation.
 `modified_time` parameters, for example:
 
 ```text
-local_path: C:\Users\USER\Documents\report.pdf
+source: C:\Users\USER\Documents\report.pdf
 name: report.pdf
 created_time: 2026-09-15T10:30:00+08:00
 modified_time: 2026-09-15T10:30:00+08:00
@@ -66,6 +66,16 @@ assuming Google accepted a requested value.
 `google_drive_create_file` and `google_drive_copy` also accept creation
 and modification timestamps. `google_drive_update` supports updating
 `modified_time`, **not** an existing file's `createdTime`.
+
+The MCP schemas advertise one canonical field set. Inline content writes use
+`content` with an explicit `mime_type`. File uploads and binary replacements use
+`source`. Older clients may still send `text_content` or `local_path`. The
+compatibility boundary normalizes those aliases before validation and never
+stores them in staged previews or forwards them to a backend. If both spellings
+are supplied, their values must match. After every content write, the server
+reads Drive metadata back and requires the expected byte length and SHA-256
+checksum before returning success. A readback failure is reported as an unknown
+write outcome because the upload may already have been applied.
 
 **Important:** Drive metadata is not the same as the actual date an upload
 occurred. The Drive Activity API, event logs, and audit records may expose
@@ -100,7 +110,7 @@ from 73 to **90 tools** (4 prompts unchanged), without adding OAuth scopes.
 
 ### Binary replacement, history and typed labels
 
-- `google_drive_replace_content(file_id, local_path, replace_acknowledged=True,
+- `google_drive_replace_content(file_id, source, replace_acknowledged=True,
   keep_revision_forever=False)`: stages replacing an **existing binary**
   Drive file's content with resumable media. This creates a new revision while
   retaining the same Drive file ID, name, location, sharing and comments.
@@ -183,7 +193,7 @@ They should not be treated as implemented or production-verified.
 
 ## Limits and deliberate exclusions
 
-- The main MCP runs on the machine where its `local_path` exists. A remote
+- The main MCP runs on the machine where its `source` path exists. A remote
   MCP server cannot read an arbitrary path on a user's laptop.
 - Google Workspace exports through `files.export` have a documented **10 MB
   output limit**, independent of the larger binary upload/download limits.
@@ -232,6 +242,12 @@ Offline regression tests:
 ```sh
 go test ./internal/services ./internal/mcpserver -run 'Drive|Download|Mutation' -v
 ```
+
+The repeatable agent-facing regression check is
+`scripts/agent-regression-benchmark.ps1`. It runs the focused Drive,
+pagination, Calendar, and mutation tests without credentials. Pass `-Full` to
+run `go test -count=1 ./...`. The elapsed time is a local trend signal, not a
+live Google latency measurement.
 
 CI runs these tests without connecting to Google. Authenticated Google API
 checks require disposable fixtures and explicit credentials and are kept out

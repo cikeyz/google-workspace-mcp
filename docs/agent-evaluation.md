@@ -12,20 +12,25 @@ configurable approval policy, durable staged-operation recovery, completed-key
 idempotency retention, hosted concurrency guard, or hosted circuit breaker.
 
 The current binary was exercised through the actual stdio server and the
-Streamable HTTP daemon.
+Streamable HTTP daemon. Both legacy `2025-11-25` and modern stateless
+`2026-07-28` sessions were captured in the opt-in telemetry baseline. The
+isolated HTTP run recorded five sessions of each version and 137 tools per
+session. Modern requests used the stateless metadata and required protocol
+headers. Legacy sessions used the initialize lifecycle. The daemon retains both
+paths for client compatibility.
 
-- Stdio negotiated `2025-11-25` and advertised 137 tools.
-- A `google_docs_create` request staged successfully, appeared in
-  `google_write_list_staged`, and `google_write_cancel` removed it.
+- Stdio advertised 137 tools and staged a `google_docs_create` request. The
+  operation appeared in `google_write_list_staged`, then
+  `google_write_cancel` removed it.
 - A 33-call `google_workspace_batch_read` request was rejected before dispatch
   with a structured `INVALID_ARGUMENT` error because the default limit is 32.
-- The Streamable HTTP daemon accepted authenticated `2025-11-25` initialize and
-  `tools/list` requests and advertised 137 tools.
-- The local Go SDK currently rejects a `2026-07-28` initialize request because
-  that protocol removes the `initialize` method in the SDK version pinned by
-  this repository. The hosted adapter already sends the stateless
-  `2026-07-28` contract and standard headers. Local HTTP remains on the SDK's
-  supported `2025-11-25` contract until the SDK adds the newer local protocol.
+- The Streamable HTTP baseline recorded a median `tools/list` duration of
+  3.676 ms for modern sessions and 2.665 ms for legacy sessions. The first
+  modern discovery request was a 53.239 ms outlier.
+- Telemetry is opt-in through `GOOGLE_WORKSPACE_MCP_TELEMETRY=true` and logs
+  only protocol category, lifecycle, status, duration, byte counts, and tool
+  count. It excludes credentials, URLs, session identifiers, arguments, tool
+  names, and Workspace content.
 
 ## Automated checks
 
@@ -55,6 +60,8 @@ compiler. CI still runs the race job on Ubuntu.
 - No server-side Code Mode or non-standard tool-search RPC was added. Native
   Code Mode and progressive discovery in OpenCode, Claude Code, Codex, and
   Antigravity should be evaluated before introducing another execution layer.
+  Client setup and the repeatable offline regression check are documented in
+  [`client-native-code-mode.md`](client-native-code-mode.md).
 - A global Google quota scheduler and per-principal quota budgets are not
   included. Hosted and daemon concurrency limits, bounded retries, circuit
   breaking, and explicit quota fallback policy provide the lightweight guardrail

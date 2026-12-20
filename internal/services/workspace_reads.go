@@ -3,11 +3,13 @@ package services
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -437,18 +439,39 @@ func (d *Dispatcher) gmailSearchThreads(ctx context.Context, args map[string]any
 }
 
 func (d *Dispatcher) calendarList(ctx context.Context, args map[string]any) (any, error) {
+	start, end := calendarListWindow(args)
 	query := url.Values{}
-	queryInt(query, "maxResults", intArg(args, "max_results", 25))
+	queryInt(query, "maxResults", boundedPageSize(args, "max_results", 25, 2500))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
-	queryString(query, "timeMin", stringArg(args, "start", ""))
-	queryString(query, "timeMax", stringArg(args, "end", ""))
+	queryString(query, "timeMin", start)
+	queryString(query, "timeMax", end)
 	queryString(query, "q", stringArg(args, "q", stringArg(args, "query", "")))
 	queryString(query, "timeZone", stringArg(args, "time_zone", ""))
-	queryString(query, "fields", stringArg(args, "fields", ""))
+	if boolArg(args, "full", false) {
+		query.Set("fields", "nextPageToken,items(*)")
+	} else {
+		query.Set("fields", "nextPageToken,items(id,summary,description,location,start,end,status,visibility,organizer,attendees,recurrence,recurringEventId,hangoutLink,htmlLink)")
+	}
+	if fields := strings.TrimSpace(stringArg(args, "fields", "")); fields != "" {
+		query.Set("fields", fields)
+	}
 	query.Set("singleEvents", "true")
 	query.Set("orderBy", "startTime")
 	calendarID := url.PathEscape(stringArg(args, "calendar_id", "primary"))
 	return d.get(ctx, "/calendar/v3/calendars/"+calendarID+"/events", query)
+}
+
+func calendarListWindow(args map[string]any) (string, string) {
+	now := time.Now().UTC()
+	start := strings.TrimSpace(stringArg(args, "start", ""))
+	end := strings.TrimSpace(stringArg(args, "end", ""))
+	if start == "" {
+		start = now.Format(time.RFC3339Nano)
+	}
+	if end == "" {
+		end = now.Add(7 * 24 * time.Hour).Format(time.RFC3339Nano)
+	}
+	return start, end
 }
 
 func (d *Dispatcher) calendarGet(ctx context.Context, args map[string]any) (any, error) {
@@ -486,20 +509,33 @@ func (d *Dispatcher) calendarFreeBusy(ctx context.Context, args map[string]any) 
 }
 
 func (d *Dispatcher) calendarListCalendars(ctx context.Context, args map[string]any) (any, error) {
-	query := url.Values{}
-	queryInt(query, "maxResults", intArg(args, "max_results", 50))
+	query := url.Values{"fields": {"nextPageToken,items(id,summary,description,primary,accessRole)"}}
+	queryInt(query, "maxResults", boundedPageSize(args, "max_results", 50, 250))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
 	return d.get(ctx, "/calendar/v3/users/me/calendarList", query)
 }
 
 func (d *Dispatcher) calendarSearchEvents(ctx context.Context, args map[string]any) (any, error) {
+	if strings.TrimSpace(stringArg(args, "q", stringArg(args, "query", ""))) == "" {
+		return nil, errors.New("q must be non-empty (use google_calendar_list for plain listing)")
+	}
+	now := time.Now().UTC()
+	start := strings.TrimSpace(stringArg(args, "start", ""))
+	end := strings.TrimSpace(stringArg(args, "end", ""))
+	if start == "" {
+		start = now.Add(-30 * 24 * time.Hour).Format(time.RFC3339Nano)
+	}
+	if end == "" {
+		end = now.Add(90 * 24 * time.Hour).Format(time.RFC3339Nano)
+	}
 	query := url.Values{"singleEvents": {"true"}, "orderBy": {"startTime"}}
 	queryString(query, "q", stringArg(args, "q", stringArg(args, "query", "")))
-	queryString(query, "timeMin", stringArg(args, "start", ""))
-	queryString(query, "timeMax", stringArg(args, "end", ""))
+	queryString(query, "timeMin", start)
+	queryString(query, "timeMax", end)
 	queryString(query, "timeZone", stringArg(args, "time_zone", ""))
-	queryInt(query, "maxResults", intArg(args, "max_results", 25))
+	queryInt(query, "maxResults", boundedPageSize(args, "max_results", 25, 2500))
 	queryString(query, "pageToken", stringArg(args, "page_token", ""))
+	query.Set("fields", "nextPageToken,items(id,summary,description,location,start,end,status,visibility,organizer,attendees,recurrence,recurringEventId,hangoutLink,htmlLink)")
 	calendarID := url.PathEscape(stringArg(args, "calendar_id", "primary"))
 	return d.get(ctx, "/calendar/v3/calendars/"+calendarID+"/events", query)
 }

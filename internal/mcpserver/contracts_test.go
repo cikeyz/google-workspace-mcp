@@ -6,8 +6,11 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cikeyz/google-workspace-mcp/internal/fallback"
+	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
 	"github.com/cikeyz/google-workspace-mcp/internal/registry"
 	"github.com/cikeyz/google-workspace-mcp/internal/services"
+	"github.com/cikeyz/google-workspace-mcp/internal/staging"
 )
 
 func TestToolErrorPreservesTextAndStructuredEnvelope(t *testing.T) {
@@ -52,6 +55,31 @@ func TestToolErrorClassifiesBatchLimitAsInvalidArgument(t *testing.T) {
 	}
 }
 
+func TestToolErrorUsesStableTypedCodes(t *testing.T) {
+	tests := []struct {
+		name      string
+		err       error
+		code      string
+		retryable bool
+	}{
+		{name: "not found", err: staging.ErrNotFound, code: "NOT_FOUND"},
+		{name: "owner", err: staging.ErrOwner, code: "PERMISSION_DENIED"},
+		{name: "approval", err: services.ErrWriteRequiresStage, code: "APPROVAL_REQUIRED"},
+		{name: "rate", err: &googleapi.APIError{Status: 429, Message: "quota exceeded"}, code: "RATE_LIMITED", retryable: true},
+		{name: "permission", err: &googleapi.APIError{Status: 403, Message: "forbidden"}, code: "PERMISSION_DENIED"},
+		{name: "unknown write", err: staging.ErrUnknownOutcome, code: "UNKNOWN_WRITE_OUTCOME"},
+		{name: "invalid", err: &fallback.HTTPStatusError{StatusCode: 400, Body: "bad request"}, code: "INVALID_ARGUMENT"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			envelope := classifyToolError("test", test.err)
+			if envelope.Code != test.code || envelope.Retryable != test.retryable {
+				t.Fatalf("envelope = %#v, want code=%q retryable=%v", envelope, test.code, test.retryable)
+			}
+		})
+	}
+}
+
 func TestDecodeObjectArgumentsRejectsJSONNull(t *testing.T) {
 	if _, err := decodeObjectArguments(json.RawMessage("null")); err == nil {
 		t.Fatal("JSON null was accepted as tool arguments")
@@ -62,5 +90,25 @@ func TestOutputSchemaForStringReturnType(t *testing.T) {
 	schema := outputSchemaFor(registry.LegacyTool{ReturnType: "str"})
 	if schema["type"] != "string" {
 		t.Fatalf("schema = %#v", schema)
+	}
+	authSchema := outputSchemaFor(registry.LegacyTool{Name: "google_auth_status", ReturnType: "str"})
+	if authSchema["type"] != "object" {
+		t.Fatalf("auth schema = %#v", authSchema)
+	}
+}
+
+func TestToolResultValidatesAdvertisedOutput(t *testing.T) {
+	schema := map[string]any{"type": "object", "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}, "required": []string{"ok"}, "additionalProperties": false}
+	valid := toolResultWithSchema("test", schema, map[string]any{"ok": true})
+	if valid.IsError {
+		t.Fatalf("valid result = %#v", valid)
+	}
+	invalid := toolResultWithSchema("test", schema, map[string]any{"ok": "yes"})
+	if !invalid.IsError {
+		t.Fatalf("invalid result was accepted: %#v", invalid)
+	}
+	envelope, ok := invalid.StructuredContent.(toolErrorEnvelope)
+	if !ok || envelope.Code != "INTERNAL_ERROR" {
+		t.Fatalf("invalid output envelope = %#v", invalid.StructuredContent)
 	}
 }

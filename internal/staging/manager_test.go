@@ -518,6 +518,98 @@ func TestSuccessfulApplyWithPersistenceFailureIsRetainedAsUnknown(t *testing.T) 
 	}
 }
 
+func TestOwnerIsolationFiltersAndControls(t *testing.T) {
+	m := New(time.Hour, 4)
+	aliceApplied := false
+	alice, err := m.Stage(Operation{
+		ID:    "alice-op",
+		Tool:  "write",
+		Owner: "alice",
+		Apply: func(context.Context) (any, error) { aliceApplied = true; return "ok", nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Stage(Operation{ID: "bob-op", Tool: "write", Owner: "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.List("alice").Operations; len(got) != 1 || got[0].OperationID != alice.OperationID {
+		t.Fatalf("alice list = %#v", got)
+	}
+	if got := m.List("bob").Operations; len(got) != 1 || got[0].OperationID != "bob-op" {
+		t.Fatalf("bob list = %#v", got)
+	}
+	if _, err := m.CancelAs(alice.OperationID, "bob"); !errors.Is(err, ErrOwner) {
+		t.Fatalf("cross-owner cancel = %v, want ErrOwner", err)
+	}
+	if _, err := m.Approve(alice.OperationID, "bob"); !errors.Is(err, ErrOwner) {
+		t.Fatalf("cross-owner approve = %v, want ErrOwner", err)
+	}
+	commit, err := m.CommitAs(context.Background(), alice.OperationID, "bob")
+	if err != nil || !strings.Contains(commit.Error, ErrOwner.Error()) {
+		t.Fatalf("cross-owner commit = %#v, err = %v", commit, err)
+	}
+	if aliceApplied {
+		t.Fatal("cross-owner commit applied the operation")
+	}
+	if _, err := m.CommitAs(context.Background(), alice.OperationID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOwnerScopedIdempotencySurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit.jsonl")
+	store := filepath.Join(dir, "staging.json")
+	first := NewWithAuditAndStore(time.Hour, 4, audit, store)
+	alice, err := first.Stage(Operation{ID: "alice-key", Tool: "write", Owner: "alice", IdempotencyKey: "same", Apply: func(context.Context) (any, error) { return "ok", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Stage(Operation{ID: "bob-key", Tool: "write", Owner: "bob", IdempotencyKey: "same"}); err != nil {
+		t.Fatalf("same key for another owner = %v", err)
+	}
+	if _, err := first.CommitAs(context.Background(), alice.OperationID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.CancelAs("bob-key", "bob"); err != nil {
+		t.Fatal(err)
+	}
+	second := NewWithAuditAndStore(time.Hour, 4, audit, store)
+	if _, err := second.Stage(Operation{Tool: "write", Owner: "alice", IdempotencyKey: "same"}); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("completed key reuse after restart = %v", err)
+	}
+	if _, err := second.Stage(Operation{Tool: "write", Owner: "bob", IdempotencyKey: "same"}); err != nil {
+		t.Fatalf("other owner key reuse after restart = %v", err)
+	}
+}
+
+func TestRestartPreservesOwnerAndApprovalNextAction(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit.jsonl")
+	store := filepath.Join(dir, "staging.json")
+	first := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	first.SetApprovalPolicy(ApprovalPolicy{Mode: ApprovalStrict})
+	stage, err := first.Stage(Operation{ID: "approval-restart", Tool: "write", Owner: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stage.ApprovalRequired || !strings.Contains(stage.NextStep, "google_write_approve") {
+		t.Fatalf("stage approval response = %#v", stage)
+	}
+	second := NewWithAuditAndStore(time.Hour, 2, audit, store)
+	if got := second.List("bob").Operations; len(got) != 0 {
+		t.Fatalf("cross-owner restart list = %#v", got)
+	}
+	if got := second.List("alice").Operations; len(got) != 1 || got[0].Approval != ApprovalPending {
+		t.Fatalf("owner restart list = %#v", got)
+	}
+	blocked, err := second.CommitAs(context.Background(), "approval-restart", "alice")
+	if err != nil || !blocked.ApprovalRequired || !strings.Contains(blocked.NextStep, "google_write_approve") {
+		t.Fatalf("restart approval response = %#v, err = %v", blocked, err)
+	}
+}
+
 func bytesBeforeNewline(data []byte) []byte {
 	for index, value := range data {
 		if value == '\n' {

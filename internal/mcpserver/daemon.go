@@ -44,6 +44,7 @@ func (s *Server) HTTPHandler() http.Handler {
 			http.Error(w, message, http.StatusInternalServerError)
 		})
 	}
+	s.daemonTelemetry()
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return s.MCP
 	}, &mcp.StreamableHTTPOptions{
@@ -79,8 +80,12 @@ func (s *Server) RunDaemon(ctx context.Context, address string) error {
 	if err != nil {
 		return fmt.Errorf("listen for Google Workspace daemon: %w", err)
 	}
+	handler := withDaemonControls(s.HTTPHandler())
+	if telemetry := s.daemonTelemetry(); telemetry != nil {
+		handler = telemetry.wrapHTTP(handler)
+	}
 	server := &http.Server{
-		Handler:           daemonAuthHandler(withDaemonControls(s.HTTPHandler()), token),
+		Handler:           daemonAuthHandler(handler, token),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,

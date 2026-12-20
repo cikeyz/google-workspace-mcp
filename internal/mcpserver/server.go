@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/auth"
@@ -22,13 +23,25 @@ import (
 var Version = version.Value
 
 type Server struct {
-	MCP        *mcp.Server
-	Staged     *staging.Manager
-	Dispatcher *services.Dispatcher
-	Exposure   ExposureProfile
-	AuthError  string
-	AuthCheck  func(context.Context) error
-	InitError  error
+	MCP           *mcp.Server
+	Staged        *staging.Manager
+	Dispatcher    *services.Dispatcher
+	Exposure      ExposureProfile
+	AuthError     string
+	AuthCheck     func(context.Context) error
+	InitError     error
+	telemetryOnce sync.Once
+	telemetry     *daemonTelemetry
+}
+
+func (s *Server) daemonTelemetry() *daemonTelemetry {
+	s.telemetryOnce.Do(func() {
+		s.telemetry = newDaemonTelemetryFromEnv()
+		if s.telemetry != nil && s.MCP != nil {
+			s.telemetry.install(s.MCP)
+		}
+	})
+	return s.telemetry
 }
 
 func New() *Server {
@@ -137,9 +150,9 @@ func addStagingTools(server *Server) {
 			"type":    "array",
 			"items":   map[string]any{"type": "object"},
 		},
-	}, func(context.Context, *mcp.CallToolRequest, emptyInput) (*mcp.CallToolResult, []staging.ListedOperation, error) {
+	}, func(_ context.Context, request *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, []staging.ListedOperation, error) {
 		server.Staged.AuditToolCall("google_write_list_staged", "staging", "listed", true)
-		return nil, server.Staged.List().Operations, nil
+		return nil, server.Staged.List(requestOwner(request)).Operations, nil
 	})
 
 	mcp.AddTool(server.MCP, &mcp.Tool{
@@ -149,7 +162,7 @@ func addStagingTools(server *Server) {
 		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
 		OutputSchema: map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
 	}, func(_ context.Context, request *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CancelEnvelope, error) {
-		result, err := server.Staged.CancelAs(input.OperationID, requestMetadataString(request, "principal"))
+		result, err := server.Staged.CancelAs(input.OperationID, requestOwner(request))
 		server.Staged.AuditToolCall("google_write_cancel", "staging", map[bool]string{true: "cancelled", false: "cancel_failed"}[err == nil], err == nil)
 		return nil, result, err
 	})
@@ -161,7 +174,7 @@ func addStagingTools(server *Server) {
 		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false, DestructiveHint: boolPointer(true), OpenWorldHint: boolPointer(true)},
 		OutputSchema: map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
 	}, func(ctx context.Context, request *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CommitEnvelope, error) {
-		result, err := server.Staged.CommitAs(ctx, input.OperationID, requestMetadataString(request, "principal"))
+		result, err := server.Staged.CommitAs(ctx, input.OperationID, requestOwner(request))
 		server.Staged.AuditToolCall("google_write_commit", "staging", map[bool]string{true: "committed", false: "commit_failed"}[err == nil && result.Error == ""], err == nil && result.Error == "")
 		if err != nil {
 			return toolErrorFor("google_write_commit", err), result, nil
@@ -179,7 +192,7 @@ func addStagingTools(server *Server) {
 		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
 		OutputSchema: map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
 	}, func(_ context.Context, request *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.StageEnvelope, error) {
-		result, err := server.Staged.Approve(input.OperationID, requestMetadataString(request, "principal"))
+		result, err := server.Staged.Approve(input.OperationID, requestOwner(request))
 		server.Staged.AuditToolCall("google_write_approve", "staging", map[bool]string{true: "approved", false: "approval_failed"}[err == nil], err == nil)
 		if err != nil {
 			return toolErrorFor("google_write_approve", err), staging.StageEnvelope{}, nil

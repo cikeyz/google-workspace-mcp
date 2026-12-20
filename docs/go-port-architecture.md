@@ -13,8 +13,15 @@ For a VPS deployment, bind the daemon to the required interface and set
 default. An unauthenticated loopback daemon requires the explicit
 `GOOGLE_WORKSPACE_MCP_ALLOW_INSECURE_LOOPBACK=true` opt-out. The hosted adapter
 uses the 2026-07-28 protocol and standard MCP request headers. The local Go SDK
-currently negotiates its supported 2025-11-25 protocol and preserves the session
-header when the server uses a stateful transport.
+supports modern 2026-07-28 stateless discovery and legacy initialization
+versions. The daemon remains stateless, and the stdio shim preserves negotiated
+protocol headers for legacy clients.
+
+The daemon supports opt-in redacted telemetry with
+`GOOGLE_WORKSPACE_MCP_TELEMETRY=true`. JSON events are written to stderr and
+contain only transport, method category, protocol version, lifecycle, HTTP
+method, status, duration, byte counts, and tool-list counts. URLs, credentials,
+session identifiers, tool names, arguments, and Workspace results are excluded.
 
 The public surface preserves all existing `google_*` tool names and four prompts. Overlapping hosted capabilities route through one canonical tool. Hosted-only capabilities use stable `google_<product>_<action>` names. The runtime also exposes `google_workspace_batch_read` for bounded read-only fan-out and optional compact or service-specific discovery profiles. Backend selection and fallback reasons are returned as provenance metadata.
 

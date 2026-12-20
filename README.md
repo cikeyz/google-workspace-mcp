@@ -6,7 +6,7 @@
 
 <p align="center">
   <img alt="Go 1.27.5" src="https://img.shields.io/badge/go-1.27.5-00ADD8.svg?logo=go&logoColor=white">
-  <img alt="Version" src="https://img.shields.io/badge/version-v3.0.1-blue.svg?logo=git&logoColor=white">
+  <img alt="Version" src="https://img.shields.io/badge/version-v3.1.0-blue.svg?logo=git&logoColor=white">
   <a href="https://deepwiki.com/cikeyz/google-workspace-mcp"><img alt="Ask DeepWiki" src="https://deepwiki.com/badge.svg"></a>
 </p>
 
@@ -31,7 +31,7 @@
 </p>
 
 > [!NOTE]
-> v3.0.1 is the prepared native Go release. It removes the retired Python deployment,
+> v3.1.0 is the current native Go release. It removes the retired Python deployment,
 > keeps the existing Workspace tool names, and adds Streamable HTTP daemon and
 > stdio shim transports for local and VPS use.
 >
@@ -42,6 +42,8 @@
 > v2.1 changed all list tools from bare arrays to cursor envelopes
 > (`items`, `next_page_token`, `has_more`). The Go runtime preserves those
 > envelopes and the compatibility notes live in `docs/go-port-inventory.md`.
+> Client-native Code Mode guidance is in
+> [`docs/client-native-code-mode.md`](docs/client-native-code-mode.md).
 
 ## Why this server
 
@@ -201,7 +203,7 @@ Testing-mode OAuth clients need weekly re-consent unless the app is verified.
 | `google_gmail_send` (staged) | Send mail | `to`, `subject`, `body`, `cc`, `bcc` |
 | `google_drive_search`, `google_drive_get`, `google_drive_recent` | Find and describe files | `query`, `max_results`, `page_token`, `full`, `order`, `drive_id` |
 | `google_drive_read_content` | Inline text reads (Docs/Slides text, Sheets CSV) | `file_id`, `max_chars`, `start_char` |
-| `google_drive_create_file` (staged), `google_drive_download`, `google_drive_upload` (staged) | Fetch and store files | `file_id`, `export_mime`, `local_path`, `name`, `text_content`, `created_time`, `modified_time` |
+| `google_drive_create_file` (staged), `google_drive_download`, `google_drive_upload` (staged) | Fetch and store files | `file_id`, `export_mime`, `source`, `name`, `content`, `mime_type`, `created_time`, `modified_time` |
 | `google_drive_create_folder`, `google_drive_copy`, `google_drive_update` (staged) | Organize | `name`, `parent_folder_id`, `modified_time` |
 | `google_drive_share`, `google_drive_permissions` | Share and audit sharing | `file_id`, `email`, `role`, `anyone_with_link_acknowledged` |
 | `google_drive_trash` (staged) | Recoverable delete | `file_id` |
@@ -209,7 +211,7 @@ Testing-mode OAuth clients need weekly re-consent unless the app is verified.
 | `google_drive_revisions`, `google_drive_file_labels`, `google_drive_comments` | Revisions, labels and comments | `file_id`, `page_token` |
 | `google_drive_restore`, `google_drive_shortcut`, `google_drive_permission_remove` (staged) | Recover, link and revoke access | `file_id`, `target_file_id`, `permission_id`, acknowledgement |
 | `google_drive_metadata_update`, `google_drive_comment_create`, `google_drive_comment_reply` (staged) | File metadata and discussion | `file_id`, `description`, `properties_json`, `content` |
-| `google_drive_replace_content` (staged) | Replace existing binary bytes in place and create a revision | `file_id`, `local_path`, `replace_acknowledged`, `keep_revision_forever` |
+| `google_drive_replace_content` (staged) | Replace existing binary bytes in place and create a revision | `file_id`, `source`, `replace_acknowledged`, `keep_revision_forever` |
 | `google_drive_revision_download`, `google_drive_revision_pin`, `google_drive_label_modify` (staged for pin/labels) | Historical pinned binary revisions and Drive label edits | `file_id`, `revision_id`, `label_id`, `remove_label`, `field_modifications_json` |
 | `google_docs_read`, `google_docs_create`, `google_docs_append` (staged) | Read and write docs | `document_id`, `title`, `text` |
 | `google_docs_update` (staged) | Structural doc edits (insert, delete, replace, style) | `document_id`, `requests`, `destructive_acknowledged` |
@@ -267,6 +269,12 @@ while page["has_more"]:
 
 Empty results are `{"items": [], "has_more": false}`, never an error.
 
+Pass cursors back verbatim. The server rejects malformed page tokens, invalid
+page sizes, and a repeated next-page token so a client cannot loop over the same
+page indefinitely. Calendar event pages default to now through the next seven
+days. Calendar searches default to the previous 30 days through the next 90
+days and require a non-empty `q`.
+
 `google_workspace_batch_read` rejects a request that exceeds its configured
 call limit instead of silently dropping items. Each accepted item keeps its
 own result or structured error, and the response preserves input order.
@@ -285,6 +293,7 @@ own result or structured error, and the response preserves input order.
 | `GOOGLE_WORKSPACE_MCP_DAEMON_URL` | `http://127.0.0.1:8765/mcp` | stdio shim target |
 | `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN` | Empty | Bearer token for daemon requests. Required by default for all binds |
 | `GOOGLE_WORKSPACE_MCP_ALLOW_INSECURE_LOOPBACK` | `false` | Explicitly allow an unauthenticated loopback daemon |
+| `GOOGLE_WORKSPACE_MCP_TELEMETRY` | Empty | Opt-in redacted daemon protocol and latency telemetry. Use `true` to emit JSON events to stderr |
 | `GOOGLE_WORKSPACE_MCP_HOSTED_SCHEMA_DISCOVERY` | `true` | Refresh hosted `tools/list` schemas before registration. Set `false` to skip discovery |
 | `GOOGLE_WORKSPACE_MCP_QUOTA_REST_FALLBACK` | `false` | Explicitly allow read-only local REST fallback after hosted quota responses |
 | `GOOGLE_WORKSPACE_MCP_APPROVAL_MODE` | `autonomous` | Mutation policy: `autonomous`, `risk_based`, or `strict` |
@@ -304,6 +313,12 @@ own result or structured error, and the response preserves input order.
 Standalone mode uses stdio and opens no listening port. Daemon mode exposes
 MCP Streamable HTTP for shared local or VPS use. Non-loopback daemon binds
 require `GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN`.
+
+Set `GOOGLE_WORKSPACE_MCP_TELEMETRY=true` only when diagnosing protocol usage or
+server latency. Events contain transport, method category, protocol version,
+lifecycle, HTTP method, status, duration, byte counts, and tool-list counts.
+They exclude URLs, credentials, session identifiers, tool names, arguments, and
+Workspace results.
 
 - `state/` holds a Gmail-capable OAuth grant. Keep the directory
   user-private and never commit it (already in `.gitignore`).
@@ -345,9 +360,9 @@ an authenticated state home and should be run against an isolated fixture.
 
 ## Releases
 
-The prepared release is [v3.0.1](docs/releases/v3.0.1.md). It has not been
-published as a GitHub Release yet. It is a breaking runtime release because the supported implementation is now
-the Go binary. The public tool names, OAuth state layout, and staged-write
+The current release is [v3.1.0](docs/releases/v3.1.0.md). It is a breaking
+runtime release because the supported implementation is now the Go binary. The
+public tool names, OAuth state layout, and staged-write
 contract remain compatible. Stdio remains available, and Streamable HTTP is
 added for shared local and VPS deployments.
 

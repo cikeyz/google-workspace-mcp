@@ -1,6 +1,9 @@
 package registry
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidateInputEnforcesRequiredTypesAndUnknownFields(t *testing.T) {
 	schema := map[string]any{
@@ -59,5 +62,37 @@ func TestValidateInputAcceptsNativeIntegerValues(t *testing.T) {
 	}
 	if err := ValidateInput(schema, map[string]any{"count": 3.5}); err == nil {
 		t.Fatal("fractional number accepted as integer")
+	}
+}
+
+func TestValidateInputForToolRejectsKnownCompatibilityAliases(t *testing.T) {
+	manifest, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool, ok := manifest.ToolByName("google_sheets_read")
+	if !ok {
+		t.Fatal("google_sheets_read missing from manifest")
+	}
+	schema := InputSchema(tool)
+	if canonical, deprecated := DeprecatedArgument(tool, "range"); !deprecated || canonical != "range_" {
+		t.Fatalf("range alias = %q, deprecated=%v", canonical, deprecated)
+	}
+	err = ValidateInputForTool(tool, schema, map[string]any{"spreadsheet_id": "sheet", "range": "A1"})
+	if err == nil || !strings.Contains(err.Error(), "deprecated field") || !strings.Contains(err.Error(), "range_") {
+		t.Fatalf("alias error = %v", err)
+	}
+	if err := ValidateInputForTool(tool, schema, map[string]any{"spreadsheet_id": "sheet", "range_": "A1"}); err != nil {
+		t.Fatalf("canonical argument rejected: %v", err)
+	}
+}
+
+func TestValidateOutputChecksJSONRepresentation(t *testing.T) {
+	schema := map[string]any{"type": "object", "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}, "required": []string{"ok"}, "additionalProperties": false}
+	if err := ValidateOutput(schema, map[string]any{"ok": true}); err != nil {
+		t.Fatalf("valid output rejected: %v", err)
+	}
+	if err := ValidateOutput(schema, map[string]any{"ok": "yes"}); err == nil {
+		t.Fatal("invalid output accepted")
 	}
 }

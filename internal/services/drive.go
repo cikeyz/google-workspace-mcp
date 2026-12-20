@@ -50,6 +50,7 @@ func (d *Dispatcher) drivePermissions(ctx context.Context, args map[string]any) 
 	const permissionSafetyCap = 2000
 	permissions := make([]any, 0)
 	pageToken := ""
+	seenTokens := map[string]bool{"": true}
 	for {
 		query := url.Values{"supportsAllDrives": {"true"}, "pageSize": {"100"}, "fields": {"nextPageToken,permissions(*)"}}
 		queryString(query, "pageToken", pageToken)
@@ -66,6 +67,10 @@ func (d *Dispatcher) drivePermissions(ctx context.Context, args map[string]any) 
 		if pageToken == "" {
 			break
 		}
+		if seenTokens[pageToken] {
+			return nil, fmt.Errorf("Drive permissions returned a duplicate page token %q", pageToken)
+		}
+		seenTokens[pageToken] = true
 	}
 	return map[string]any{
 		"file_id":         args["file_id"],

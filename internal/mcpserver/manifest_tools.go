@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/registry"
@@ -40,25 +41,7 @@ func addManifestTools(server *Server, dispatcher *services.Dispatcher) error {
 			OpenWorldHint:   boolPointer(descriptor.Annotations.OpenWorld),
 		}
 		inputSchema := registry.InputSchema(descriptor)
-		if dispatcher != nil && dispatcher.Hosted != nil {
-			if discovered, ok := dispatcher.Hosted.Schema(name); ok {
-				inputSchema = mergeDiscoveredSchema(inputSchema, discovered)
-			}
-		}
 		outputSchema := outputSchemaFor(descriptor)
-		if name == "google_auth_status" {
-			outputSchema = map[string]any{
-				"$schema": "https://json-schema.org/draft/2020-12/schema",
-				"type":    "object",
-				"properties": map[string]any{
-					"authenticated": map[string]any{"type": "boolean"},
-					"backend":       map[string]any{"type": "string"},
-					"error":         map[string]any{"type": "string"},
-				},
-				"required":             []string{"authenticated", "backend"},
-				"additionalProperties": true,
-			}
-		}
 		server.MCP.AddTool(&mcp.Tool{
 			Name:         name,
 			Title:        descriptor.Title,
@@ -66,38 +49,30 @@ func addManifestTools(server *Server, dispatcher *services.Dispatcher) error {
 			Annotations:  annotations,
 			InputSchema:  inputSchema,
 			OutputSchema: outputSchema,
-		}, manifestHandler(descriptor, inputSchema, server, dispatcher))
+		}, manifestHandler(descriptor, inputSchema, outputSchema, server, dispatcher))
 	}
 	return nil
 }
 
-// mergeDiscoveredSchema keeps the checked-in legacy contract authoritative.
-// Hosted discovery may add optional upstream fields, but it cannot remove or
-// redefine fields that the local REST fallback already understands.
-func mergeDiscoveredSchema(static, discovered map[string]any) map[string]any {
-	merged := make(map[string]any, len(static)+1)
+// mergeDiscoveredSchema returns the checked-in canonical schema. Hosted
+// discovery is retained for routing and capability availability, but it cannot
+// add aliases or redefine the public argument contract.
+func mergeDiscoveredSchema(static, _ map[string]any) map[string]any {
+	merged := make(map[string]any, len(static))
 	for key, value := range static {
 		merged[key] = value
 	}
-	staticProperties, _ := merged["properties"].(map[string]any)
-	if staticProperties == nil {
-		staticProperties = map[string]any{}
-		merged["properties"] = staticProperties
-	}
-	if discoveredProperties, ok := discovered["properties"].(map[string]any); ok {
-		for key, value := range discoveredProperties {
-			if _, exists := staticProperties[key]; !exists {
-				staticProperties[key] = value
-			}
+	if properties, ok := static["properties"].(map[string]any); ok {
+		copied := make(map[string]any, len(properties))
+		for key, value := range properties {
+			copied[key] = value
 		}
-	}
-	if merged["description"] == nil && discovered["description"] != nil {
-		merged["description"] = discovered["description"]
+		merged["properties"] = copied
 	}
 	return merged
 }
 
-func manifestHandler(descriptor registry.LegacyTool, inputSchema map[string]any, server *Server, dispatcher *services.Dispatcher) mcp.ToolHandler {
+func manifestHandler(descriptor registry.LegacyTool, inputSchema, outputSchema map[string]any, server *Server, dispatcher *services.Dispatcher) mcp.ToolHandler {
 	name := descriptor.Name
 	return func(ctx context.Context, request *mcp.CallToolRequest) (result *mcp.CallToolResult, err error) {
 		ctx, cancel := boundedToolContext(ctx)
@@ -112,7 +87,12 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema map[string]any,
 			server.Staged.AuditToolCall(name, "validation", "invalid_arguments", false)
 			return toolErrorFor(name, fmt.Errorf("%s: %w", name, decodeErr)), nil
 		}
-		if err := registry.ValidateInput(inputSchema, arguments); err != nil {
+		arguments, decodeErr = normalizeCompatibilityArguments(descriptor, arguments)
+		if decodeErr != nil {
+			server.Staged.AuditToolCall(name, "validation", "invalid_arguments", false)
+			return toolErrorFor(name, fmt.Errorf("%s: %w", name, decodeErr)), nil
+		}
+		if err := registry.ValidateInputForTool(descriptor, inputSchema, arguments); err != nil {
 			server.Staged.AuditToolCall(name, "validation", "invalid_arguments", false)
 			return toolErrorFor(name, fmt.Errorf("%s: invalid arguments: %w", name, err)), nil
 		}
@@ -130,7 +110,7 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema map[string]any,
 				}
 			}
 			server.Staged.AuditToolCall(name, "auth", "called", true)
-			return toolResult(status), nil
+			return toolResultWithSchema(name, outputSchema, status), nil
 		}
 		if dispatcher == nil {
 			server.Staged.AuditToolCall(name, "dispatcher", "unavailable", false)
@@ -138,7 +118,7 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema map[string]any,
 		}
 		if descriptor.Mutability == "write" {
 			idempotencyKey := requestMetadataString(request, "idempotency_key")
-			owner := requestMetadataString(request, "principal")
+			owner := requestOwner(request)
 			if err := dispatcher.ValidateMutationArguments(name, arguments); err != nil {
 				server.Staged.AuditToolCall(name, "validation", "invalid_arguments", false)
 				return toolErrorFor(name, err), nil
@@ -179,7 +159,7 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema map[string]any,
 				return toolErrorFor(name, err), nil
 			}
 			server.Staged.AuditToolCall(name, "staging", "staged", true)
-			return toolResult(envelope), nil
+			return toolResultWithSchema(name, outputSchema, envelope), nil
 		}
 		value, callErr := dispatcher.Call(ctx, name, arguments)
 		if callErr != nil {
@@ -187,8 +167,43 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema map[string]any,
 			return toolErrorFor(name, callErr), nil
 		}
 		server.Staged.AuditToolCall(name, executionBackend(value), "called", true)
-		return toolResult(value), nil
+		return toolResultWithSchema(name, outputSchema, value), nil
 	}
+}
+
+// normalizeCompatibilityArguments keeps the old Drive spellings usable for
+// existing clients while exposing one canonical field set in tools/list. The
+// conversion happens before schema validation and the legacy keys never reach
+// routing, staging, or audit previews. If both spellings are supplied they
+// must agree exactly.
+func normalizeCompatibilityArguments(descriptor registry.LegacyTool, arguments map[string]any) (map[string]any, error) {
+	aliases := map[string]string{}
+	switch descriptor.Name {
+	case "google_drive_create_file":
+		aliases["text_content"] = "content"
+	case "google_drive_upload", "google_drive_replace_content":
+		aliases["local_path"] = "source"
+	default:
+		return arguments, nil
+	}
+	normalized := make(map[string]any, len(arguments))
+	for key, value := range arguments {
+		normalized[key] = value
+	}
+	for alias, canonical := range aliases {
+		legacy, hasLegacy := normalized[alias]
+		if !hasLegacy {
+			continue
+		}
+		if current, hasCanonical := normalized[canonical]; hasCanonical && !reflect.DeepEqual(current, legacy) {
+			return nil, fmt.Errorf("%s and %s must match when both are supplied", canonical, alias)
+		}
+		if _, hasCanonical := normalized[canonical]; !hasCanonical {
+			normalized[canonical] = legacy
+		}
+		delete(normalized, alias)
+	}
+	return normalized, nil
 }
 
 func requestMetadataString(request *mcp.CallToolRequest, key string) string {
@@ -197,6 +212,41 @@ func requestMetadataString(request *mcp.CallToolRequest, key string) string {
 	}
 	value, _ := request.Params.Meta[key].(string)
 	return strings.TrimSpace(value)
+}
+
+// requestOwner derives the stable caller binding used for staged writes. A
+// verified bearer principal is authoritative when present. The explicit MCP
+// principal metadata is retained for local clients, then the MCP session and
+// client identity provide useful bindings for clients that do not send a
+// principal. Empty identity metadata preserves the legacy single-user flow.
+func requestOwner(request *mcp.CallToolRequest) string {
+	if request == nil {
+		return ""
+	}
+	if extra := request.GetExtra(); extra != nil && extra.TokenInfo != nil {
+		if principal := strings.TrimSpace(extra.TokenInfo.UserID); principal != "" {
+			return principal
+		}
+	}
+	if principal := requestMetadataString(request, "principal"); principal != "" {
+		return principal
+	}
+	if session := request.GetSession(); session != nil {
+		if sessionID := strings.TrimSpace(session.ID()); sessionID != "" {
+			return "session:" + sessionID
+		}
+	}
+	if client := request.ClientInfo(); client != nil {
+		name := strings.TrimSpace(client.Name)
+		version := strings.TrimSpace(client.Version)
+		if name != "" {
+			if version != "" {
+				return "client:" + name + "@" + version
+			}
+			return "client:" + name
+		}
+	}
+	return ""
 }
 
 func mutationRisk(descriptor registry.LegacyTool) string {
@@ -232,9 +282,16 @@ func recoverToolPanic(name string, result **mcp.CallToolResult, err *error) {
 }
 
 func toolResult(value any) *mcp.CallToolResult {
+	return toolResultWithSchema("", nil, value)
+}
+
+func toolResultWithSchema(operation string, schema map[string]any, value any) *mcp.CallToolResult {
 	data, err := json.Marshal(value)
 	if err != nil {
-		return toolError(err)
+		return toolErrorFor(operation, fmt.Errorf("marshal tool output: %w", err))
+	}
+	if err := registry.ValidateOutput(schema, value); err != nil {
+		return toolErrorFor(operation, fmt.Errorf("tool output validation failed: %w", err))
 	}
 	return &mcp.CallToolResult{
 		Content:           []mcp.Content{&mcp.TextContent{Text: string(data)}},

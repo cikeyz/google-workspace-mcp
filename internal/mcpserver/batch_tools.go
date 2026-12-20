@@ -190,7 +190,7 @@ func executeReadBatch(ctx context.Context, server *Server, input workspaceBatchI
 				output.Items[index] = item
 				return
 			}
-			if err := registry.ValidateInput(schema, call.Arguments); err != nil {
+			if err := registry.ValidateInputForTool(descriptorForBatchTool(call.Tool), schema, call.Arguments); err != nil {
 				item.Error = errorEnvelope(call.Tool, fmt.Errorf("%s: invalid arguments: %w", call.Tool, err))
 				server.Staged.AuditToolCall(call.Tool, "batch", "invalid_arguments", false)
 				output.Items[index] = item
@@ -229,11 +229,6 @@ func batchToolSchema(server *Server, name string) (map[string]any, bool, bool) {
 		}
 		readOnly := descriptor.Annotations.ReadOnly && descriptor.Mutability != "write" && descriptor.Mutability != "local_write"
 		schema := registry.InputSchema(descriptor)
-		if server != nil && server.Dispatcher != nil && server.Dispatcher.Hosted != nil {
-			if discovered, ok := server.Dispatcher.Hosted.Schema(name); ok {
-				schema = mergeDiscoveredSchema(schema, discovered)
-			}
-		}
 		return schema, true, readOnly
 	}
 	capability, ok := manifest.HostedCapabilityByName(name)
@@ -251,6 +246,18 @@ func batchToolSchema(server *Server, name string) (map[string]any, bool, bool) {
 		return nil, true, true
 	}
 	return schema, true, true
+}
+
+func descriptorForBatchTool(name string) registry.LegacyTool {
+	manifest, err := registry.Load()
+	if err != nil {
+		return registry.LegacyTool{Name: name}
+	}
+	descriptor, ok := manifest.ToolByName(name)
+	if !ok {
+		return registry.LegacyTool{Name: name}
+	}
+	return descriptor
 }
 
 func errorEnvelope(operation string, err error) *toolErrorEnvelope {

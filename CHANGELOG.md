@@ -1,10 +1,6 @@
 # Changelog
 
-## Unreleased
-
-- The v3.0.1 candidate changes below are pending publication.
-
-## v3.0.1 (unreleased) - Go security baseline and post-port hardening
+## v3.1.0 (2026-12-21) - Agent-first safety and performance hardening
 
 - Added agent-first execution controls without removing compatibility tools.
   Manifest and hosted calls now enforce runtime schemas, return stable

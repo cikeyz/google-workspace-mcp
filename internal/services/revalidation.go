@@ -23,7 +23,7 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 		return nil, nil, nil
 	}
 	if strings.HasPrefix(tool, "google_drive_") {
-		if path := stringArg(args, "local_path", ""); path != "" && (tool == "google_drive_upload" || tool == "google_drive_replace_content") {
+		if path := driveSourcePath(args); path != "" && (tool == "google_drive_upload" || tool == "google_drive_replace_content") {
 			resolved, _, _, err := d.validateUploadPath(path)
 			if err != nil {
 				return nil, nil, err

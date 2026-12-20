@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
@@ -17,6 +18,94 @@ func ValidateInput(schema map[string]any, value map[string]any) error {
 		return fmt.Errorf("input schema is unavailable")
 	}
 	return validateSchema(schema, value, "arguments")
+}
+
+// ValidateInputForTool validates the canonical argument object and reports a
+// stable diagnostic when a caller sends a known compatibility alias. Aliases
+// are intentionally recognized only for the named manifest tool. The
+// advertised schema remains closed over the canonical argument names.
+func ValidateInputForTool(tool LegacyTool, schema map[string]any, value map[string]any) error {
+	if schema == nil {
+		return fmt.Errorf("input schema is unavailable")
+	}
+	if properties, ok := schema["properties"].(map[string]any); ok {
+		for name := range value {
+			if _, known := properties[name]; known {
+				continue
+			}
+			if canonical, deprecated := DeprecatedArgument(tool, name); deprecated {
+				return fmt.Errorf("arguments.%s: deprecated field; use %q", name, canonical)
+			}
+		}
+	}
+	return ValidateInput(schema, value)
+}
+
+// ValidateOutput validates a JSON-compatible tool result against its
+// advertised output schema. The value is round-tripped through JSON so custom
+// marshalers and concrete Go collection types are checked using the same
+// representation that MCP clients receive.
+func ValidateOutput(schema map[string]any, value any) error {
+	if schema == nil {
+		return nil
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("marshal output: %w", err)
+	}
+	var decoded any
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return fmt.Errorf("decode output: %w", err)
+	}
+	return validateSchema(schema, decoded, "output")
+}
+
+// DeprecatedArgument returns the canonical manifest argument for an
+// unambiguous hosted or legacy spelling. It does not normalize the input. The
+// caller must reject the alias and perform normalization only at the backend
+// compatibility boundary.
+func DeprecatedArgument(tool LegacyTool, field string) (string, bool) {
+	field = strings.TrimSpace(field)
+	if field == "" {
+		return "", false
+	}
+	for _, parameter := range tool.Parameters {
+		canonical := parameter.Name
+		if field == canonical {
+			return "", false
+		}
+		if field == camelCaseArgument(canonical) {
+			return canonical, true
+		}
+		if strings.HasSuffix(canonical, "_") && field == strings.TrimSuffix(canonical, "_") {
+			return canonical, true
+		}
+		if canonical == "max_results" && (field == "page_size" || field == "pageSize" || field == "maxResults") {
+			return canonical, true
+		}
+		if canonical == "q" && field == "query" {
+			return canonical, true
+		}
+		if canonical == "query" && field == "q" {
+			return canonical, true
+		}
+	}
+	return "", false
+}
+
+func camelCaseArgument(name string) string {
+	parts := strings.Split(strings.TrimSuffix(name, "_"), "_")
+	if len(parts) == 0 {
+		return name
+	}
+	result := parts[0]
+	for _, part := range parts[1:] {
+		if part == "" {
+			continue
+		}
+		result += strings.ToUpper(part[:1]) + part[1:]
+	}
+	return result
 }
 
 func validateSchema(schema map[string]any, value any, path string) error {
@@ -98,7 +187,7 @@ func validateSchema(schema map[string]any, value any, path string) error {
 					continue
 				}
 				if !additionalAllowed {
-					return fmt.Errorf("%s.%s: unknown field", path, key)
+					return fmt.Errorf("%s.%s: unknown field %q", path, key, key)
 				}
 				continue
 			}

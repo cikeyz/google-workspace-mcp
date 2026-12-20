@@ -104,9 +104,10 @@ func ensureObjectInputSchema(schema map[string]any) map[string]any {
 	} else {
 		result["properties"] = map[string]any{}
 	}
-	if _, exists := result["additionalProperties"]; !exists {
-		result["additionalProperties"] = false
-	}
+	// Hosted discovery is an implementation detail. Keep the advertised
+	// canonical tool contract closed so fields from a newer or incompatible
+	// connector cannot silently reach the backend.
+	result["additionalProperties"] = false
 	return result
 }
 
@@ -160,7 +161,7 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 			Preview:        map[string]any{"tool": capability.ProposedName, "arguments": arguments},
 			Checks:         []string{"hosted capability is staged before commit", "hosted commit response must be unambiguous"},
 			Risk:           "high",
-			Owner:          requestMetadataString(request, "principal"),
+			Owner:          requestOwner(request),
 			IdempotencyKey: requestMetadataString(request, "idempotency_key"),
 			Apply:          apply,
 		})
@@ -169,7 +170,7 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 			return toolErrorFor(capability.ProposedName, err), nil
 		}
 		server.Staged.AuditToolCall(capability.ProposedName, "staging", "staged", true)
-		return toolResult(envelope), nil
+		return toolResultWithSchema(capability.ProposedName, hostedOutputSchema(), envelope), nil
 	}
 	if dispatcher == nil {
 		server.Staged.AuditToolCall(capability.ProposedName, "hosted_mcp", "unavailable", false)
@@ -181,7 +182,7 @@ func hostedOnlyHandler(ctx context.Context, request *mcp.CallToolRequest, server
 		return toolErrorFor(capability.ProposedName, callErr), nil
 	}
 	server.Staged.AuditToolCall(capability.ProposedName, "hosted_mcp", "called", true)
-	return toolResult(value), nil
+	return toolResultWithSchema(capability.ProposedName, hostedOutputSchema(), value), nil
 }
 
 func addHostedWriteAcknowledgement(schema map[string]any) map[string]any {

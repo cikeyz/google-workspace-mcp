@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
 	"github.com/cikeyz/google-workspace-mcp/internal/registry"
@@ -36,6 +37,118 @@ func TestDriveSearchUsesUserArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	if result.(map[string]any)["items"] == nil {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestPaginationRejectsInvalidInputs(t *testing.T) {
+	api := googleapi.New(http.DefaultClient)
+	dispatcher := New(api)
+	for name, args := range map[string]map[string]any{
+		"zero page size":       {"max_results": 0},
+		"fractional page size": {"max_results": 1.5},
+		"control token":        {"page_token": "bad\n token"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := dispatcher.Call(context.Background(), "google_drive_search", args)
+			if err == nil {
+				t.Fatal("expected pagination validation error")
+			}
+		})
+	}
+}
+
+func TestDriveCanonicalContentAndSourceValidation(t *testing.T) {
+	dispatcher := New(googleapi.New(http.DefaultClient))
+	if err := dispatcher.ValidateMutationArguments("google_drive_create_file", map[string]any{
+		"name":    "notes.txt",
+		"content": "hello",
+	}); err == nil || !strings.Contains(err.Error(), "mime_type is required") {
+		t.Fatalf("missing MIME validation = %v", err)
+	}
+	for _, tool := range []string{"google_drive_upload", "google_drive_replace_content"} {
+		args := map[string]any{}
+		if tool == "google_drive_replace_content" {
+			args["replace_acknowledged"] = true
+		}
+		if err := dispatcher.ValidateMutationArguments(tool, args); err == nil || !strings.Contains(err.Error(), "source or local_path is required") {
+			t.Fatalf("%s missing source validation = %v", tool, err)
+		}
+	}
+}
+
+func TestPaginationRejectsRepeatedPageTokenFromREST(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("pageToken") != "repeat" {
+			t.Fatalf("page token = %q", r.URL.Query().Get("pageToken"))
+		}
+		_, _ = w.Write([]byte(`{"files":[{"id":"f1"}],"nextPageToken":"repeat"}`))
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	_, err := New(api).Call(context.Background(), "google_drive_search", map[string]any{"page_token": "repeat"})
+	if err == nil || !strings.Contains(err.Error(), "cursor repeated") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCalendarListUsesBoundedDocumentedDefaults(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("maxResults"); got != "25" {
+			t.Fatalf("maxResults = %q", got)
+		}
+		start, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("timeMin"))
+		if err != nil {
+			t.Fatalf("timeMin = %q: %v", r.URL.Query().Get("timeMin"), err)
+		}
+		end, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("timeMax"))
+		if err != nil {
+			t.Fatalf("timeMax = %q: %v", r.URL.Query().Get("timeMax"), err)
+		}
+		window := end.Sub(start)
+		if window < 6*24*time.Hour || window > 8*24*time.Hour {
+			t.Fatalf("calendar window = %s", window)
+		}
+		if r.URL.Query().Get("singleEvents") != "true" || r.URL.Query().Get("orderBy") != "startTime" {
+			t.Fatalf("calendar ordering = %#v", r.URL.Query())
+		}
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	result, err := New(api).Call(context.Background(), "google_calendar_list", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["has_more"] != false {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestCalendarSearchRequiresQueryAndUsesBoundedPageSize(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("maxResults") != "2500" {
+			t.Fatalf("maxResults = %q", r.URL.Query().Get("maxResults"))
+		}
+		if r.URL.Query().Get("q") != "launch" {
+			t.Fatalf("q = %q", r.URL.Query().Get("q"))
+		}
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer server.Close()
+	api := googleapi.New(server.Client())
+	api.BaseURL = server.URL
+	dispatcher := New(api)
+	if _, err := dispatcher.Call(context.Background(), "google_calendar_search_events", map[string]any{"max_results": 0}); err == nil {
+		t.Fatal("expected empty query error")
+	}
+	result, err := dispatcher.Call(context.Background(), "google_calendar_search_events", map[string]any{"q": "launch", "max_results": 5000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.(map[string]any)["result_count"] != 0 {
 		t.Fatalf("result = %#v", result)
 	}
 }

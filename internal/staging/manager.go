@@ -116,12 +116,14 @@ type Operation struct {
 // StageEnvelope is returned after an operation has been accepted and persisted
 // when the manager has a durable state path.
 type StageEnvelope struct {
-	Staged      bool     `json:"staged"`
-	OperationID string   `json:"operation_id"`
-	Tool        string   `json:"tool"`
-	Checks      []string `json:"checks,omitempty"`
-	Preview     any      `json:"preview,omitempty"`
-	NextStep    string   `json:"next_step,omitempty"`
+	Staged           bool          `json:"staged"`
+	OperationID      string        `json:"operation_id"`
+	Tool             string        `json:"tool"`
+	Checks           []string      `json:"checks,omitempty"`
+	Preview          any           `json:"preview,omitempty"`
+	Approval         ApprovalState `json:"approval,omitempty"`
+	ApprovalRequired bool          `json:"approval_required,omitempty"`
+	NextStep         string        `json:"next_step,omitempty"`
 }
 
 // ListedOperation is the review-safe subset of an operation. Arguments and
@@ -156,6 +158,7 @@ type CommitEnvelope struct {
 	Result           any    `json:"result,omitempty"`
 	Error            string `json:"error,omitempty"`
 	ApprovalRequired bool   `json:"approval_required,omitempty"`
+	NextStep         string `json:"next_step,omitempty"`
 	UnknownOutcome   bool   `json:"unknown_outcome,omitempty"`
 }
 
@@ -281,18 +284,20 @@ func (m *Manager) Stage(op Operation) (StageEnvelope, error) {
 	}
 	now := m.nowTime()
 	m.purgeLocked(now)
-	if len(m.operations) >= m.capacity {
-		return StageEnvelope{}, fmt.Errorf("too many staged operations (%d max). Commit or cancel existing ones first", m.capacity)
-	}
+	op.Owner = strings.TrimSpace(op.Owner)
+	op.IdempotencyKey = strings.TrimSpace(op.IdempotencyKey)
 	if key := strings.TrimSpace(op.IdempotencyKey); key != "" {
-		if completed, exists := m.idempotency[key]; exists {
+		if completed, exists := m.completedIdempotencyLocked(key, op.Owner); exists {
 			return StageEnvelope{Tool: completed.Tool, NextStep: "This idempotency key was already completed and cannot be reused until its retention window expires."}, fmt.Errorf("%w: idempotency key %q already completed", ErrDuplicate, key)
 		}
 		for _, existing := range m.operations {
-			if existing.IdempotencyKey == key {
+			if existing.IdempotencyKey == key && sameOwner(existing.Owner, op.Owner) {
 				return stageEnvelope(existing), fmt.Errorf("%w: idempotency key %q already staged", ErrDuplicate, key)
 			}
 		}
+	}
+	if len(m.operations) >= m.capacity {
+		return StageEnvelope{}, fmt.Errorf("too many staged operations (%d max). Commit or cancel existing ones first", m.capacity)
 	}
 
 	if op.StagedAt.IsZero() {
@@ -305,9 +310,9 @@ func (m *Manager) Stage(op Operation) (StageEnvelope, error) {
 	op.Args = cloneStringMap(op.Args)
 	op.Preview = cloneValue(op.Preview)
 	op.Checks = append([]string(nil), op.Checks...)
-	if op.Approval == "" {
-		op.Approval = m.approvalStateLocked(op)
-	}
+	// Approval is derived from the active policy at stage time. Callers cannot
+	// bypass strict or risk-based review by supplying a pre-approved envelope.
+	op.Approval = m.approvalStateLocked(op)
 	m.operations[op.ID] = op
 	m.order = append(m.order, op.ID)
 	if err := m.persistLocked(); err != nil {
@@ -322,27 +327,27 @@ func (m *Manager) Stage(op Operation) (StageEnvelope, error) {
 		"risk":         op.Risk,
 	})
 
-	return StageEnvelope{
-		Staged:      true,
-		OperationID: op.ID,
-		Tool:        op.Tool,
-		Checks:      append([]string(nil), op.Checks...),
-		Preview:     cloneValue(op.Preview),
-		NextStep:    "Nothing has been applied. Review the preview and checks, then call google_write_commit(operation_id) to apply, or google_write_cancel(operation_id) to discard.",
-	}, nil
+	return stageEnvelope(op), nil
 }
 
-func (m *Manager) List() ListEnvelope {
+// List returns review-safe operations. Supplying an owner filters the result
+// to operations bound to that owner. An omitted owner preserves the legacy
+// single-user behavior and returns all operations, including ownerless ones.
+func (m *Manager) List(owners ...string) ListEnvelope {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.normalizeLocked()
 	m.purgeLocked(m.nowTime())
+	owner := optionalOwner(owners)
 	_ = m.persistLocked()
 
 	result := make([]ListedOperation, 0, len(m.operations))
 	for _, id := range m.order {
 		op, ok := m.operations[id]
 		if !ok {
+			continue
+		}
+		if owner != "" && !sameOwner(op.Owner, owner) {
 			continue
 		}
 		result = append(result, ListedOperation{
@@ -360,27 +365,8 @@ func (m *Manager) List() ListEnvelope {
 	return ListEnvelope{Operations: result}
 }
 
-func (m *Manager) Cancel(id string) (CancelEnvelope, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.normalizeLocked()
-	m.purgeLocked(m.nowTime())
-
-	op, ok := m.operations[id]
-	if !ok {
-		return CancelEnvelope{}, ErrNotFound
-	}
-	if m.committing[id] {
-		return CancelEnvelope{}, ErrInProgress
-	}
-	m.removeLocked(id)
-	if err := m.persistLocked(); err != nil {
-		m.operations[id] = op
-		m.order = append(m.order, id)
-		return CancelEnvelope{}, fmt.Errorf("persist cancellation: %w", err)
-	}
-	_ = m.auditEvent("write_cancelled", map[string]any{"operation_id": op.ID, "tool": op.Tool})
-	return CancelEnvelope{Cancelled: true, OperationID: id, Tool: op.Tool}, nil
+func (m *Manager) Cancel(id string, owners ...string) (CancelEnvelope, error) {
+	return m.CancelAs(id, optionalOwner(owners))
 }
 
 func (m *Manager) CancelAs(id, owner string) (CancelEnvelope, error) {
@@ -392,7 +378,7 @@ func (m *Manager) CancelAs(id, owner string) (CancelEnvelope, error) {
 	if !ok {
 		return CancelEnvelope{}, ErrNotFound
 	}
-	if owner != "" && op.Owner != "" && owner != op.Owner {
+	if !sameOwner(op.Owner, owner) {
 		return CancelEnvelope{}, ErrOwner
 	}
 	if m.committing[id] {
@@ -412,11 +398,13 @@ func (m *Manager) Approve(id, owner string) (StageEnvelope, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.normalizeLocked()
+	m.purgeLocked(m.nowTime())
+	_ = m.persistLocked()
 	op, ok := m.operations[id]
 	if !ok {
 		return StageEnvelope{}, ErrNotFound
 	}
-	if owner != "" && op.Owner != "" && owner != op.Owner {
+	if !sameOwner(op.Owner, owner) {
 		return StageEnvelope{}, ErrOwner
 	}
 	op.Approval = ApprovalGranted
@@ -461,13 +449,13 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 		m.mu.Unlock()
 		return CommitEnvelope{}, ErrInProgress
 	}
-	if owner != "" && op.Owner != "" && owner != op.Owner {
+	if !sameOwner(op.Owner, owner) {
 		m.mu.Unlock()
 		return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: ErrOwner.Error()}, nil
 	}
 	if op.Approval == ApprovalPending {
 		m.mu.Unlock()
-		return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "approval required before commit", ApprovalRequired: true}, nil
+		return CommitEnvelope{OperationID: id, Tool: op.Tool, Error: "approval required before commit", ApprovalRequired: true, NextStep: approvalNextStep(op)}, nil
 	}
 	if op.Failed {
 		message := "previous commit failed; inspect the recorded error and cancel or re-stage before trying again"
@@ -583,7 +571,8 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 	if err == nil {
 		m.removeLocked(id)
 		if key := strings.TrimSpace(op.IdempotencyKey); key != "" {
-			m.idempotency[key] = idempotencyRecord{Tool: op.Tool, CompletedAt: m.nowTime().UTC()}
+			opOwner := strings.TrimSpace(op.Owner)
+			m.idempotency[idempotencyMapKey(key, opOwner)] = idempotencyRecord{Tool: op.Tool, Owner: opOwner, CompletedAt: m.nowTime().UTC()}
 		}
 	} else if current, exists := m.operations[id]; exists {
 		current.Failed = true
@@ -646,13 +635,69 @@ func (m *Manager) approvalStateLocked(op Operation) ApprovalState {
 
 func stageEnvelope(op Operation) StageEnvelope {
 	return StageEnvelope{
-		Staged:      true,
-		OperationID: op.ID,
-		Tool:        op.Tool,
-		Checks:      append([]string(nil), op.Checks...),
-		Preview:     cloneValue(op.Preview),
-		NextStep:    "Nothing has been applied. Review the preview and checks, then call google_write_commit(operation_id) to apply, or google_write_cancel(operation_id) to discard.",
+		Staged:           true,
+		OperationID:      op.ID,
+		Tool:             op.Tool,
+		Checks:           append([]string(nil), op.Checks...),
+		Preview:          cloneValue(op.Preview),
+		Approval:         op.Approval,
+		ApprovalRequired: op.Approval == ApprovalPending,
+		NextStep:         nextStep(op),
 	}
+}
+
+func nextStep(op Operation) string {
+	if op.Approval == ApprovalPending {
+		return "Nothing has been applied. Review the preview and checks, then call google_write_approve(operation_id), followed by google_write_commit(operation_id) to apply, or google_write_cancel(operation_id) to discard."
+	}
+	if op.Approval == ApprovalGranted {
+		return "Approval granted. Call google_write_commit(operation_id) to apply, or google_write_cancel(operation_id) to discard."
+	}
+	return "Nothing has been applied. Review the preview and checks, then call google_write_commit(operation_id) to apply, or google_write_cancel(operation_id) to discard."
+}
+
+func optionalOwner(owners []string) string {
+	if len(owners) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(owners[0])
+}
+
+// sameOwner keeps ownerless operations available to legacy single-user
+// callers. Once an operation is bound, only the same non-empty owner matches.
+// This prevents an identity-aware caller from taking over an operation bound
+// to a different caller while retaining old no-metadata use.
+func sameOwner(operationOwner, callerOwner string) bool {
+	operationOwner = strings.TrimSpace(operationOwner)
+	callerOwner = strings.TrimSpace(callerOwner)
+	return operationOwner == "" || operationOwner == callerOwner
+}
+
+func (m *Manager) completedIdempotencyLocked(key, owner string) (idempotencyRecord, bool) {
+	key = strings.TrimSpace(key)
+	owner = strings.TrimSpace(owner)
+	for completedKey, record := range m.idempotency {
+		if strings.TrimSpace(completedKey) == idempotencyMapKey(key, record.Owner) && sameOwner(record.Owner, owner) {
+			return record, true
+		}
+	}
+	return idempotencyRecord{}, false
+}
+
+func idempotencyMapKey(key, owner string) string {
+	key = strings.TrimSpace(key)
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return key
+	}
+	return key + "\x00" + owner
+}
+
+func approvalNextStep(op Operation) string {
+	if op.Approval == ApprovalPending {
+		return "Review the staged preview, then call google_write_approve(operation_id) before google_write_commit(operation_id), or call google_write_cancel(operation_id) to discard."
+	}
+	return nextStep(op)
 }
 
 type persistedState struct {
@@ -664,6 +709,7 @@ type persistedState struct {
 
 type idempotencyRecord struct {
 	Tool        string    `json:"tool"`
+	Owner       string    `json:"owner,omitempty"`
 	CompletedAt time.Time `json:"completed_at"`
 }
 
@@ -727,8 +773,8 @@ func (m *Manager) loadState() {
 		}
 		m.operations[record.ID] = Operation{
 			ID: record.ID, Tool: record.Tool, Args: cloneStringMap(record.Args), Preview: cloneValue(record.Preview),
-			Checks: append([]string(nil), record.Checks...), StagedAt: record.StagedAt, Owner: record.Owner,
-			Risk: record.Risk, Approval: approval, IdempotencyKey: record.IdempotencyKey,
+			Checks: append([]string(nil), record.Checks...), StagedAt: record.StagedAt, Owner: strings.TrimSpace(record.Owner),
+			Risk: record.Risk, Approval: approval, IdempotencyKey: strings.TrimSpace(record.IdempotencyKey),
 			Failed: failed, Unknown: unknown, Committing: false, LastError: lastError,
 		}
 	}
