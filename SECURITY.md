@@ -16,7 +16,9 @@ VPS deployment uses:
 - A private state directory owned by the daemon account
 - A bearer file readable only by its owning account
 - systemd hardening, bounded memory, CPU, and task limits
-- An SSH local forward for laptop clients instead of a public MCP port
+- An SSH local forward for laptop clients instead of a public MCP port, carried by
+  a Cloudflare tunnel that requires an Access service token, so SSH needs no public
+  port either ([setup](docs/private-tunnel.md))
 
 Do not expose port 8765 directly to the Internet. If a private deployment needs
 a network boundary, add TLS, authenticated access, and an explicit allowlist at

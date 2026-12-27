@@ -48,9 +48,11 @@ with a fresh no-project session.
 ## Private VPS and ASUS laptop
 
 The production daemon runs as a loopback-only systemd service on the VPS. A
-laptop client reaches it through the existing restricted SSH local forward. The
-laptop still uses the local endpoint, but the Google Workspace process and
-state remain on the VPS.
+laptop client reaches it through a restricted SSH local forward carried by a
+Cloudflare tunnel, so the server needs no public SSH port. See
+[Private tunnel](private-tunnel.md) for the script and setup. The laptop still
+uses the local endpoint, but the Google Workspace process and state remain on the
+VPS.
 
 Keep these boundaries intact:
 
@@ -84,15 +86,17 @@ the bearer outside the configuration file.
 ## Authentication recovery
 
 The bearer is never stored in this repository or pasted into chat. On ASUS,
-use the normal OpenSSH client with the 1Password SSH agent, then restart T3:
+use the normal OpenSSH client with the 1Password SSH agent, then restart T3. This
+needs your admin SSH login, because the tunnel key can only forward its port:
 
 ```powershell
 $ErrorActionPreference = 'Stop'
+$server = '<server-user>@<server>'
 $dst = Join-Path $HOME '.config\google-workspace-mcp\daemon.token'
 New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
 $tmp = "$dst.tmp"
 $remote = "umask 077; awk -F= '/^GOOGLE_WORKSPACE_MCP_DAEMON_TOKEN=/{print `$2; exit}' /home/ubuntu/.config/google-workspace-mcp/daemon.env"
-ssh -o BatchMode=yes -o LogLevel=ERROR ubuntu@152.67.86.84 $remote |
+ssh -o BatchMode=yes -o LogLevel=ERROR $server $remote |
   Set-Content -NoNewline -Encoding ascii $tmp
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmp) -or (Get-Item $tmp).Length -ne 64) {
   Remove-Item -Force -ErrorAction SilentlyContinue $tmp
@@ -106,13 +110,15 @@ if ($token.Length -ne 64) { Remove-Variable token -ErrorAction SilentlyContinue;
 Remove-Variable token
 ```
 
-The confirmed ASUS destination is `ubuntu@152.67.86.84`. The old name
-`ck-vps-01` is a deployment label, not a resolvable laptop SSH alias.
+Use the destination that your laptop's SSH config accepts. The old name `ck-vps-01`
+is a deployment label, not a resolvable laptop SSH alias.
 
 ## Health checks
 
-1. Confirm the `Google Workspace MCP SSH Tunnel` task owns local port 8765.
-2. Confirm the 1Password SSH agent is unlocked and serves the VPS key.
+1. Confirm the tunnel answers on local port 8765, as described in
+   [Private tunnel](private-tunnel.md#check-it). A `401` without a bearer is healthy.
+2. For authentication recovery only, confirm the 1Password SSH agent is unlocked
+   and serves the admin SSH key.
 3. Check the user environment variable length without printing its value.
 4. Restart T3 Code and start a fresh no-project session.
 5. Run `google_auth_status` or a harmless Drive search.

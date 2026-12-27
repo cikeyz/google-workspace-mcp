@@ -1,5 +1,11 @@
 # Google Workspace MCP changelog
 
+## Unreleased
+
+- Added an optional Windows tunnel script and guide for reaching a daemon on a
+  private server through Cloudflare Access. It reconnects by itself and stays
+  responsive when the laptop CPU is fully loaded.
+
 ## v3.1.1 (2026-12-21) - Blind benchmark remediation
 
 - Routed Drive page-size-one searches through local REST to avoid the observed
