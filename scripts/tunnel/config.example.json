@@ -1,0 +1,11 @@
+{
+  "host": "<tunnel-hostname>",
+  "accessClientId": "<service-token-client-id>",
+  "accessClientSecret": "<service-token-client-secret>",
+  "sshUser": "<server-user>",
+  "hostKeyAlias": "<name-in-known_hosts>",
+  "identityFile": "C:\\path\\to\\tunnel-key",
+  "relayPort": 18322,
+  "forwards": [{ "name": "GoogleWorkspace", "localPort": 8765, "remotePort": 8765 }],
+  "edges": []
+}

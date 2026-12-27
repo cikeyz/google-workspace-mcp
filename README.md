@@ -183,6 +183,9 @@ The default listener is `127.0.0.1:8765`, with the MCP endpoint at
 separate bearer authentication, TLS at the boundary, and a deliberate threat
 model. The public repository does not provide a public hosted endpoint.
 
+To reach a daemon on a private server from a Windows laptop, see
+[Private tunnel](docs/private-tunnel.md).
+
 ## Configuration
 
 | Variable | Default | Purpose |
