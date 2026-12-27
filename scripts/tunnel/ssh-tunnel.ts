@@ -60,6 +60,7 @@ const swap = net.createServer(local => {
   local.once('data', async () => {
     try {
       const edge = await pickEdge()
+      if (local.destroyed) return
       const remote = net.connect({ host: edge, port: 443, family: 4 })
       remote.setNoDelay(true)
       remote.on('error', () => local.destroy())
@@ -131,8 +132,9 @@ async function keepTunnel({ name, localPort, remotePort }: Config['forwards'][nu
 // The fixed relay port doubles as the single-instance lock.
 relay.on('error', error => { log(`not started: ${error.message}`); process.exit(1) })
 raisePriority(process.pid)
-swap.listen(0, '127.0.0.1')
-relay.listen(config.relayPort, '127.0.0.1', () => {
-  log(`supervisor ${process.pid} started`)
-  for (const forward of config.forwards) keepTunnel(forward)
+swap.listen(0, '127.0.0.1', () => {
+  relay.listen(config.relayPort, '127.0.0.1', () => {
+    log(`supervisor ${process.pid} started`)
+    for (const forward of config.forwards) keepTunnel(forward)
+  })
 })

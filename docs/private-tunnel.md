@@ -21,7 +21,7 @@ process for each forward:
   first one that accepts three connections in a row. TLS still checks the
   certificate against the tunnel hostname.
 - `ssh` treats the line as dead after about 9 seconds of silence. The script
-  then reconnects, waiting 1 second at first and up to 10 after repeated failures.
+  then reconnects within a second, or up to 10 after repeated failures.
 - It raises itself and `ssh` to high CPU priority. Task Scheduler starts tasks
   below normal by default. On a laptop at 100% CPU, that froze the tunnel long
   enough for `ssh` to give up, while the server was idle.
@@ -60,18 +60,23 @@ process for each forward:
 
 ## Laptop
 
-You need [Bun](https://bun.sh) and the Windows OpenSSH client. The server's host
-key must already be in `known_hosts`, because the script never accepts a new one.
+You need [Bun](https://bun.sh) and the Windows OpenSSH client. The server's
+`ssh-ed25519` host key must already be in `known_hosts`, because the script never
+accepts a new one.
 
 1. Copy [`config.example.json`](../scripts/tunnel/config.example.json) to a private
    folder outside the repository and fill it in:
+   - `identityFile` is the tunnel's private key. It must have no passphrase, because
+     nothing can ask for one in the background.
    - `hostKeyAlias` is the server's name or address as it appears in `known_hosts`.
    - `edges` is optional. Add Cloudflare IPv4 addresses that you have measured as
      reliable. The hostname itself is always tried too.
-2. The file holds a secret, so let only your account read it:
+2. The config holds a secret and the key has no passphrase, so let only your account
+   read them. `ssh` refuses a key that other accounts can read:
 
    ```powershell
    icacls 'C:\path\to\config.json' /inheritance:r /grant:r "$($env:USERNAME):F"
+   icacls 'C:\path\to\tunnel-key' /inheritance:r /grant:r "$($env:USERNAME):F"
    ```
 
 3. From the repository root, register a task that starts the tunnel at sign-in:
