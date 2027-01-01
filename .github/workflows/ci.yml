@@ -23,11 +23,15 @@ jobs:
       - name: Race test
         run: go test -race -count=1 ./...
       - name: Vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./internal/tunnel ./cmd/ssh-tunnel
       - name: Vulnerability scan
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Build
-        run: go build -o bin/google-workspace ./cmd/google-workspace
+        run: |
+          go build -o bin/google-workspace ./cmd/google-workspace
+          GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui" -o bin/ssh-tunnel.exe ./cmd/ssh-tunnel
       - name: Check formatting
         shell: bash
         run: test -z "$(gofmt -l .)"

@@ -6,6 +6,11 @@
   output schemas. Read staged writes from `google_write_list_staged` under
   `result`. Hosted arrays, scalars, and null use the same field. Existing
   object responses keep their original fields.
+- Added a native Go tunnel binary (`cmd/ssh-tunnel`, backed by `internal/tunnel`)
+  that runs the local HTTP/1.1 keep-alive proxy, pooled in-process SSH lanes,
+  TLS-raced Cloudflare WebSocket dialer, and raw TCP relay in a single
+  zero-console Windows process (replacing the multi-process Bun/OpenSSH wrapper,
+  which remains under `scripts/tunnel/`).
 - Added an optional Windows tunnel script and guide for reaching a daemon on a
   private server through Cloudflare Access, with a local HTTP/1.1 keep-alive
   proxy, optional multi-tunnel pooling, TLS edge racing, auth-failure halt
