@@ -10,33 +10,38 @@ when the route to the server drops packets, or when port 22 should be closed.
 ## How it works
 
 ```text
-MCP client > 127.0.0.1:8765 (HTTP/1.1 keep-alive proxy) > ssh -L (internal port)
-  > 127.0.0.1:18322 (relay) > TLS-raced Cloudflare edge > Cloudflare Access
+MCP client > 127.0.0.1:8765 (HTTP/1.1 keep-alive proxy)
+  > in-process SSH lane(s) > TLS-raced Cloudflare edge > Cloudflare Access
   > cloudflared on the server > sshd > 127.0.0.1:8765
 ```
 
-[`ssh-tunnel.ts`](../scripts/tunnel/ssh-tunnel.ts) runs the relay, a local
-HTTP/1.1 keep-alive proxy for each forward, and one or more `ssh` backends:
+[`cmd/ssh-tunnel`](../cmd/ssh-tunnel/main.go) (backed by [`internal/tunnel`](../internal/tunnel/))
+compiles to a single Windows executable (`-ldflags="-s -w -H=windowsgui"`) with
+no console window, no Bun runtime, and no `ssh.exe` child processes. It runs the
+local HTTP/1.1 keep-alive proxies, in-process SSH lanes, and a raw TCP relay on
+`relayPort`:
 
-- Each forward reuses warm HTTP/1.1 sockets over `ssh`, avoiding the extra SSH
-  channel-open round trip on every fresh local connection. Active streams (such
-  as SSE) have no inactivity timeout, while idle pooled sockets close at 60 s
-  (before the daemon's 2-minute idle timeout).
-- Safe bodyless `GET`/`HEAD` requests retry once on a fresh socket (or healthy
-  sibling backend when pooled) if a reused socket resets before any response.
-  Non-idempotent requests such as `POST` are never retried automatically.
+- Each forward reuses warm HTTP/1.1 sockets over in-process SSH (`golang.org/x/crypto/ssh`),
+  avoiding the extra SSH channel-open round trip on every fresh local connection.
+  Active streams (such as SSE) flush immediately with no inactivity timeout, while
+  idle pooled sockets close at 60 s (before the daemon's 2-minute idle timeout).
+- Safe bodyless `GET`/`HEAD` requests retry once on a fresh connection (or healthy
+  sibling lane when pooled) if a request fails before headers. Non-idempotent
+  requests such as `POST` are never retried automatically.
 - It races the configured Cloudflare addresses using two verified TLS handshakes
   each (pinning resolved IPv4 addresses and briefly caching the winner) so
   slow-TLS edges lose the race.
-- `ssh` spawns and authentication are serialized across slots. On an
-  authentication or host-key error, the script halts automatic retries to avoid
-  triggering server `fail2ban` lockouts.
-- `ssh` treats the line as dead after about 9 seconds of silence and reconnects
-  with jittered backoff. A wall-clock wake detector clears stale pooled sockets
-  and reprobes backends after laptop sleep.
-- It raises itself and `ssh` to high CPU priority. Task Scheduler starts tasks
-  below normal by default. On a laptop at 100% CPU, that froze the tunnel long
-  enough for `ssh` to give up, while the server was idle.
+- SSH authentication is serialized across lanes and verified against OpenSSH
+  `known_hosts` (`ssh-ed25519`). On an authentication or host-key error, the
+  tunnel halts automatic retries to avoid triggering server `fail2ban` lockouts.
+- In-process SSH keepalives run every 3 seconds (closing after 9 seconds without
+  a reply) and reconnect with jittered backoff. A wall-clock wake detector clears
+  stale pooled sockets and reprobes lanes after laptop sleep.
+- On Windows it raises itself to `HIGH_PRIORITY_CLASS`. Task Scheduler starts
+  tasks below normal by default; on a laptop at 100% CPU, low priority can starve
+  keepalives while the server is idle.
+
+A Bun/TypeScript fallback remains in [`scripts/tunnel/ssh-tunnel.ts`](../scripts/tunnel/ssh-tunnel.ts).
 
 ## Server
 
@@ -72,46 +77,50 @@ HTTP/1.1 keep-alive proxy for each forward, and one or more `ssh` backends:
 
 ## Laptop
 
-You need [Bun](https://bun.sh) and the Windows OpenSSH client. The server's
-`ssh-ed25519` host key must already be in `known_hosts`, because the script never
-accepts a new one.
+You only need Go (to build the binary once). The server's `ssh-ed25519` host key
+must already be in `~/.ssh/known_hosts` (or set `knownHostsFile` in the config),
+because the tunnel never accepts an unknown host key.
 
-1. Copy [`config.example.json`](../scripts/tunnel/config.example.json) to a private
+1. Build the silent Windows binary from the repository root:
+
+   ```powershell
+   go build -ldflags="-s -w -H=windowsgui" -o C:\path\to\ssh-tunnel.exe ./cmd/ssh-tunnel
+   ```
+
+2. Copy [`config.example.json`](../scripts/tunnel/config.example.json) to a private
    folder outside the repository and fill it in:
    - `identityFile` is the tunnel's private key. It must have no passphrase, because
      nothing can ask for one in the background.
    - `hostKeyAlias` is the server's name or address as it appears in `known_hosts`.
    - `edges` is optional. Add Cloudflare IPv4 addresses that you have measured as
      reliable. The hostname itself is always tried too.
-   - Each entry in `forwards` supports optional fields: `internalPorts` (provide
-     two or more loopback ports to run parallel pooled SSH tunnels for failover
-     and concurrency; omit to auto-allocate one port), `probePath` (default `/`),
-     `probeExpectedStatuses` (HTTP statuses accepted as healthy; defaults to
-     non-5xx statuses), and `responseHeaderTimeoutMs` (default `0`, unlimited for
-     streaming daemons).
-2. The config holds a secret and the key has no passphrase, so let only your account
-   read them. `ssh` refuses a key that other accounts can read:
+   - Each entry in `forwards` supports optional fields: `poolSize` (set to `2` or
+     more for parallel in-process SSH lanes with failover and concurrency; default
+     `1`), `probePath` (default `/`), `probeExpectedStatuses` (HTTP statuses
+     accepted as healthy; defaults to non-5xx `200`-`499`), and
+     `responseHeaderTimeoutMs` (default `0`, unlimited for streaming daemons).
+3. The config holds a secret and the key has no passphrase, so let only your account
+   and SYSTEM read them:
 
    ```powershell
-   icacls 'C:\path\to\config.json' /inheritance:r /grant:r "$($env:USERNAME):F"
-   icacls 'C:\path\to\tunnel-key' /inheritance:r /grant:r "$($env:USERNAME):F"
+   icacls 'C:\path\to\config.json' /inheritance:r /grant:r "$($env:USERNAME):F" "SYSTEM:F"
+   icacls 'C:\path\to\tunnel-key' /inheritance:r /grant:r "$($env:USERNAME):F" "SYSTEM:F"
    ```
 
-3. From the repository root, register a task that starts the tunnel at sign-in:
+4. Register a scheduled task that starts the binary directly at sign-in (no
+   wrapper script needed):
 
    ```powershell
+   $exe = 'C:\path\to\ssh-tunnel.exe'
    $config = 'C:\path\to\config.json'
-   $launcher = (Resolve-Path 'scripts\tunnel\run-hidden.vbs').Path
-   $bun = (Get-Command bun.exe).Source
-   $action = New-ScheduledTaskAction -Execute "$env:WINDIR\System32\wscript.exe" -Argument "//B //Nologo `"$launcher`" `"$bun`" `"$config`""
+   $action = New-ScheduledTaskAction -Execute $exe -Argument "`"$config`""
    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-   $settings = New-ScheduledTaskSettingsSet -Priority 4 -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+   $settings = New-ScheduledTaskSettingsSet -Priority 4 -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
    Register-ScheduledTask 'Google Workspace MCP tunnel' -Action $action -Trigger $trigger -Settings $settings
    Start-ScheduledTask 'Google Workspace MCP tunnel'
    ```
 
-   Keep `-Priority 4`. Without it, a busy laptop can delay the start by more than
-   20 seconds.
+   Keep `-Priority 4`. Without it, a busy laptop can delay startup.
 
 ## Check it
 
