@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -19,27 +20,27 @@ const (
 
 // EdgePickerOptions configures TLS-raced Cloudflare edge selection.
 type EdgePickerOptions struct {
-	Edges              []string
-	ServerName         string
-	Port               int // default 443
-	Handshakes         int // default 2
-	Deadline           time.Duration
-	CacheTTL           time.Duration
-	InsecureSkipVerify bool // test-only override; always false in production
-	Log                *FileLogger
+	Edges      []string
+	ServerName string
+	Port       int // default 443
+	Handshakes int // default 2
+	Deadline   time.Duration
+	CacheTTL   time.Duration
+	RootCAs    *x509.CertPool // optional custom trust pool (nil uses system roots)
+	Log        *FileLogger
 }
 
 // EdgePicker races candidate IPv4 edges with verified TLS handshakes, deduplicates
 // concurrent races, pins resolved hostnames to IPv4, and caches the winner briefly.
 type EdgePicker struct {
-	edges              []string
-	serverName         string
-	port               int
-	handshakes         int
-	deadline           time.Duration
-	cacheTTL           time.Duration
-	insecureSkipVerify bool
-	log                *FileLogger
+	edges      []string
+	serverName string
+	port       int
+	handshakes int
+	deadline   time.Duration
+	cacheTTL   time.Duration
+	rootCAs    *x509.CertPool
+	log        *FileLogger
 
 	mu        sync.Mutex
 	cached    string
@@ -49,9 +50,11 @@ type EdgePicker struct {
 }
 
 type edgeRaceCall struct {
-	done chan struct{}
-	edge string
-	err  error
+	done   chan struct{}
+	cancel context.CancelFunc
+	epoch  uint64
+	edge   string
+	err    error
 }
 
 // NewEdgePicker creates an EdgePicker with deduplicated candidates and defaults.
@@ -86,22 +89,24 @@ func NewEdgePicker(opts EdgePickerOptions) *EdgePicker {
 		cacheTTL = defaultEdgeCacheTTL
 	}
 	return &EdgePicker{
-		edges:              edges,
-		serverName:         opts.ServerName,
-		port:               port,
-		handshakes:         handshakes,
-		deadline:           deadline,
-		cacheTTL:           cacheTTL,
-		insecureSkipVerify: opts.InsecureSkipVerify,
-		log:                opts.Log,
+		edges:      edges,
+		serverName: opts.ServerName,
+		port:       port,
+		handshakes: handshakes,
+		deadline:   deadline,
+		cacheTTL:   cacheTTL,
+		rootCAs:    opts.RootCAs,
+		log:        opts.Log,
 	}
 }
 
-// Invalidate bumps the cache epoch and clears the cached edge if empty or matching.
+// Invalidate bumps the cache epoch, detaches any stale in-flight race so new
+// callers start fresh, and clears the cached edge if empty or matching.
 func (p *EdgePicker) Invalidate(edge string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.epoch++
+	p.inflight = nil
 	if p.cached == "" {
 		return
 	}
@@ -129,21 +134,23 @@ func (p *EdgePicker) Pick(ctx context.Context) (string, error) {
 		}
 	}
 
-	call := &edgeRaceCall{done: make(chan struct{})}
-	raceEpoch := p.epoch
+	raceCtx, cancel := context.WithTimeout(context.Background(), p.deadline)
+	call := &edgeRaceCall{
+		done:   make(chan struct{}),
+		cancel: cancel,
+		epoch:  p.epoch,
+	}
 	p.inflight = call
 	p.mu.Unlock()
 
 	go func() {
-		// Use a background parent so one cancelled caller does not abort a shared race for others.
-		raceCtx, cancel := context.WithTimeout(context.Background(), p.deadline)
 		defer cancel()
 		edge, err := p.raceOnce(raceCtx)
 
 		p.mu.Lock()
 		call.edge = edge
 		call.err = err
-		if err == nil && p.cacheTTL > 0 && p.epoch == raceEpoch {
+		if err == nil && p.cacheTTL > 0 && p.epoch == call.epoch {
 			p.cached = edge
 			p.expiresAt = time.Now().Add(p.cacheTTL)
 		}
@@ -201,39 +208,86 @@ func (p *EdgePicker) raceOnce(parent context.Context) (string, error) {
 }
 
 func (p *EdgePicker) probeCandidate(ctx context.Context, candidate string) (string, error) {
-	target := candidate
-	if ip := net.ParseIP(candidate); ip == nil || ip.To4() == nil {
+	var targets []string
+	if ip := net.ParseIP(candidate); ip != nil && ip.To4() != nil {
+		targets = []string{ip.To4().String()}
+	} else {
 		ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", candidate)
 		if err != nil {
 			return "", err
 		}
-		if len(ips) == 0 {
+		seen := make(map[string]struct{}, len(ips))
+		for _, ip := range ips {
+			if v4 := ip.To4(); v4 != nil {
+				s := v4.String()
+				if _, dup := seen[s]; !dup {
+					seen[s] = struct{}{}
+					targets = append(targets, s)
+				}
+			}
+		}
+		if len(targets) == 0 {
 			return "", errors.New("no IPv4 address")
 		}
-		target = ips[0].String()
 	}
 
-	addr := net.JoinHostPort(target, fmt.Sprintf("%d", p.port))
-	dialer := &tls.Dialer{
-		NetDialer: &net.Dialer{
-			Timeout: p.deadline,
-		},
-		Config: &tls.Config{
-			ServerName:         p.serverName,
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: p.insecureSkipVerify,
-		},
+	if len(targets) == 1 {
+		if err := p.probeIP(ctx, targets[0]); err != nil {
+			return "", err
+		}
+		return targets[0], nil
+	}
+
+	// Race all resolved IPv4 addresses for this hostname so one bad A record never hides healthy ones.
+	subCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type ipRes struct {
+		ip  string
+		err error
+	}
+	ch := make(chan ipRes, len(targets))
+	for _, t := range targets {
+		ip := t
+		go func() {
+			ch <- ipRes{ip: ip, err: p.probeIP(subCtx, ip)}
+		}()
+	}
+	var errs []string
+	for range targets {
+		r := <-ch
+		if r.err == nil {
+			cancel()
+			return r.ip, nil
+		}
+		errs = append(errs, fmt.Sprintf("%s: %v", r.ip, r.err))
+	}
+	return "", errors.New(strings.Join(errs, ", "))
+}
+
+func (p *EdgePicker) probeIP(ctx context.Context, ip string) error {
+	addr := net.JoinHostPort(ip, fmt.Sprintf("%d", p.port))
+	netDialer := &net.Dialer{Timeout: p.deadline}
+	tlsCfg := &tls.Config{
+		ServerName: p.serverName,
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    p.rootCAs,
 	}
 
 	for i := 0; i < p.handshakes; i++ {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return err
 		}
-		conn, err := dialer.DialContext(ctx, "tcp4", addr)
+		rawConn, err := netDialer.DialContext(ctx, "tcp4", addr)
 		if err != nil {
-			return "", err
+			return err
 		}
-		_ = conn.Close()
+		tlsConn := tls.Client(rawConn, tlsCfg)
+		err = tlsConn.HandshakeContext(ctx)
+		// Close the raw TCP socket directly so Go's 5s TLS close_notify deadline cannot exceed the race deadline.
+		_ = rawConn.Close()
+		if err != nil {
+			return err
+		}
 	}
-	return target, nil
+	return nil
 }

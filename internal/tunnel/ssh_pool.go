@@ -34,20 +34,37 @@ const (
 	healthySessionMinAge  = 30 * time.Second
 )
 
-// Run loads configPath and runs the full tunnel supervisor until ctx is cancelled.
+// Run resolves the log path before loading config (so -H=windowsgui builds never
+// lose startup errors to detached stderr), loads configPath, and runs the tunnel
+// supervisor until ctx is cancelled.
 func Run(ctx context.Context, configPath string) error {
-	cfg, cfgDir, err := LoadConfig(configPath)
-	if err != nil {
-		return err
-	}
-	logPath := os.Getenv("TUNNEL_LOG_FILE")
-	if strings.TrimSpace(logPath) == "" {
-		logPath = filepath.Join(cfgDir, "ssh-tunnel.log")
-	}
+	logPath := resolveLogPath(configPath)
 	log := NewFileLogger(logPath)
 	raiseProcessPriority(log)
 
-	return RunWithConfig(ctx, cfg, log)
+	cfg, _, err := LoadConfig(configPath)
+	if err != nil {
+		log.Printf("not started: %v", err)
+		return err
+	}
+	if err := RunWithConfig(ctx, cfg, log); err != nil {
+		log.Printf("stopped with error: %v", err)
+		return err
+	}
+	return nil
+}
+
+func resolveLogPath(configPath string) string {
+	if env := strings.TrimSpace(os.Getenv("TUNNEL_LOG_FILE")); env != "" {
+		return env
+	}
+	if abs, err := filepath.Abs(configPath); err == nil {
+		dir := filepath.Dir(abs)
+		if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
+			return filepath.Join(dir, "ssh-tunnel.log")
+		}
+	}
+	return filepath.Join(os.TempDir(), "ssh-tunnel.log")
 }
 
 // RunWithConfig runs the supervisor with an already-loaded Config.
@@ -56,6 +73,10 @@ func RunWithConfig(ctx context.Context, cfg Config, log *FileLogger) error {
 		return err
 	}
 	specs, err := cfg.ServiceSpecs()
+	if err != nil {
+		return err
+	}
+	hostKeyAddr, err := NormalizeHostKeyAddr(cfg.HostKeyAlias)
 	if err != nil {
 		return err
 	}
@@ -73,9 +94,15 @@ func RunWithConfig(ctx context.Context, cfg Config, log *FileLogger) error {
 	if err != nil {
 		return err
 	}
-	hostKeyCallback, err := knownhosts.New(knownHostsPath)
+	rawHostKeyCallback, err := knownhosts.New(knownHostsPath)
 	if err != nil {
 		return fmt.Errorf("load known_hosts %s: %w", knownHostsPath, err)
+	}
+	hostKeyCallback := func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		if err := rawHostKeyCallback(hostname, remote, key); err != nil {
+			return &fatalHostKeyError{err: err}
+		}
+		return nil
 	}
 
 	edges := make([]string, 0, len(cfg.Edges)+1)
@@ -100,20 +127,35 @@ func RunWithConfig(ctx context.Context, cfg Config, log *FileLogger) error {
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var (
+		allLanes []*sshLane
+		proxies  []*ProxyHandle
+		relay    *RelayHandle
+		wg       sync.WaitGroup
+	)
+	defer func() {
+		cancel()
+		for _, lane := range allLanes {
+			lane.closeCurrent()
+		}
+		wg.Wait()
+		for _, p := range proxies {
+			p.Wait()
+		}
+		if relay != nil {
+			relay.Wait()
+		}
+	}()
 
 	// Bind relayPort first; it doubles as the single-instance lock.
-	relayLn, err := StartRelay(runCtx, cfg.RelayPort, wsDialer.Dial, log)
+	relay, err = StartRelay(runCtx, cfg.RelayPort, wsDialer.Dial, log)
 	if err != nil {
 		log.Printf("not started: %v", err)
 		return err
 	}
-	defer relayLn.Close()
 	log.Printf("supervisor %d started (relay 127.0.0.1:%d)", os.Getpid(), cfg.RelayPort)
 
-	authGate := &sshAuthGate{}
-	var allLanes []*sshLane
-	var wg sync.WaitGroup
+	authGate := newSSHAuthGate()
 
 	for _, spec := range specs {
 		lanes := make([]*sshLane, spec.PoolSize)
@@ -123,20 +165,20 @@ func RunWithConfig(ctx context.Context, cfg Config, log *FileLogger) error {
 			if spec.PoolSize > 1 {
 				id = fmt.Sprintf("%s#%d", spec.Name, i+1)
 			}
-			lane := newSSHLane(id, spec, cfg, signer, hostKeyCallback, wsDialer, authGate, log)
+			lane := newSSHLane(id, spec, cfg, hostKeyAddr, signer, hostKeyCallback, wsDialer.Dial, authGate, log)
 			lanes[i] = lane
 			proxyLanes[i] = lane
 			allLanes = append(allLanes, lane)
 		}
 
-		_, _, err := StartHTTPProxy(runCtx, spec.Name, spec.LocalPort, func() []ProxyLane {
+		proxyHandle, err := StartHTTPProxy(runCtx, spec.Name, spec.LocalPort, func() []ProxyLane {
 			return proxyLanes
 		}, log)
 		if err != nil {
 			log.Printf("%s: %v", spec.Name, err)
-			cancel()
 			return err
 		}
+		proxies = append(proxies, proxyHandle)
 		log.Printf("%s: proxy listening on 127.0.0.1:%d (%d SSH lane(s))", spec.Name, spec.LocalPort, spec.PoolSize)
 
 		for _, lane := range lanes {
@@ -157,10 +199,6 @@ func RunWithConfig(ctx context.Context, cfg Config, log *FileLogger) error {
 	}()
 
 	<-runCtx.Done()
-	for _, lane := range allLanes {
-		lane.closeCurrent()
-	}
-	wg.Wait()
 	return nil
 }
 
@@ -188,9 +226,33 @@ func runWakeDetector(ctx context.Context, picker *EdgePicker, lanes []*sshLane, 
 	}
 }
 
+type fatalHostKeyError struct {
+	err error
+}
+
+func (e *fatalHostKeyError) Error() string { return e.err.Error() }
+func (e *fatalHostKeyError) Unwrap() error { return e.err }
+
 type sshAuthGate struct {
-	mu     sync.Mutex
+	sem    chan struct{}
 	halted atomic.Bool
+}
+
+func newSSHAuthGate() *sshAuthGate {
+	return &sshAuthGate{sem: make(chan struct{}, 1)}
+}
+
+func (g *sshAuthGate) Acquire(ctx context.Context) error {
+	select {
+	case g.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (g *sshAuthGate) Release() {
+	<-g.sem
 }
 
 func (g *sshAuthGate) IsHalted() bool {
@@ -213,9 +275,10 @@ type sshLane struct {
 	id              string
 	spec            ServiceSpec
 	cfg             Config
+	hostKeyAddr     string
 	signer          ssh.Signer
 	hostKeyCallback ssh.HostKeyCallback
-	wsDialer        *WSDialer
+	dialTransport   func(context.Context) (net.Conn, error)
 	authGate        *sshAuthGate
 	log             *FileLogger
 
@@ -223,6 +286,7 @@ type sshLane struct {
 	ready    atomic.Bool
 
 	mu      sync.Mutex
+	closed  bool
 	gen     uint64
 	session *laneSession
 	wakeCh  chan struct{}
@@ -232,9 +296,10 @@ func newSSHLane(
 	id string,
 	spec ServiceSpec,
 	cfg Config,
+	hostKeyAddr string,
 	signer ssh.Signer,
 	hostKeyCallback ssh.HostKeyCallback,
-	wsDialer *WSDialer,
+	dialTransport func(context.Context) (net.Conn, error),
 	authGate *sshAuthGate,
 	log *FileLogger,
 ) *sshLane {
@@ -242,9 +307,10 @@ func newSSHLane(
 		id:              id,
 		spec:            spec,
 		cfg:             cfg,
+		hostKeyAddr:     hostKeyAddr,
 		signer:          signer,
 		hostKeyCallback: hostKeyCallback,
-		wsDialer:        wsDialer,
+		dialTransport:   dialTransport,
 		authGate:        authGate,
 		log:             log,
 		wakeCh:          make(chan struct{}, 1),
@@ -255,11 +321,7 @@ func (l *sshLane) ID() string      { return l.id }
 func (l *sshLane) IsReady() bool   { return l.ready.Load() }
 func (l *sshLane) InFlight() int64 { return l.inFlight.Load() }
 func (l *sshLane) IncInFlight()    { l.inFlight.Add(1) }
-func (l *sshLane) DecInFlight() {
-	if l.inFlight.Add(-1) < 0 {
-		l.inFlight.Store(0)
-	}
-}
+func (l *sshLane) DecInFlight()    { l.inFlight.Add(-1) }
 
 func (l *sshLane) RoundTrip(req *http.Request, fresh bool) (*http.Response, error) {
 	l.mu.Lock()
@@ -272,6 +334,16 @@ func (l *sshLane) RoundTrip(req *http.Request, fresh bool) (*http.Response, erro
 		return sess.freshTr.RoundTrip(req)
 	}
 	return sess.appTr.RoundTrip(req)
+}
+
+func (l *sshLane) setReadyForGen(gen uint64, ready bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.session == nil || l.gen != gen {
+		return false
+	}
+	l.ready.Store(ready)
+	return true
 }
 
 func (l *sshLane) onWake() {
@@ -289,8 +361,9 @@ func (l *sshLane) onWake() {
 }
 
 func (l *sshLane) closeCurrent() {
-	l.ready.Store(false)
 	l.mu.Lock()
+	l.closed = true
+	l.ready.Store(false)
 	sess := l.session
 	l.session = nil
 	l.gen++
@@ -356,16 +429,22 @@ func (l *sshLane) runLoop(ctx context.Context) {
 			DisableCompression:  true,
 			ForceAttemptHTTP2:   false,
 		}
-		// Non-pooled transport used only for single safe GET/HEAD fresh-socket retries.
+		// Bounded non-pooled transport for safe GET/HEAD fresh-socket retries and keyed mutations.
 		freshTr := &http.Transport{
 			DialContext:           dialRemote,
 			DisableKeepAlives:     true,
+			MaxConnsPerHost:       16,
 			ResponseHeaderTimeout: l.spec.ResponseHeaderTimeout,
 			DisableCompression:    true,
 			ForceAttemptHTTP2:     false,
 		}
 
 		l.mu.Lock()
+		if l.closed || ctx.Err() != nil {
+			l.mu.Unlock()
+			_ = client.Close()
+			return
+		}
 		l.gen++
 		gen := l.gen
 		sess := &laneSession{
@@ -381,12 +460,23 @@ func (l *sshLane) runLoop(ctx context.Context) {
 		l.log.Printf("%s: ssh connected (-> %s)", l.id, remoteAddr)
 
 		sessCtx, cancelSess := context.WithCancel(ctx)
-		go l.runKeepAlive(sessCtx, client)
-		go l.runHealthLoop(sessCtx, sess)
+		stopCtxClose := context.AfterFunc(ctx, func() { _ = client.Close() })
+		var sessWG sync.WaitGroup
+		sessWG.Add(2)
+		go func() {
+			defer sessWG.Done()
+			l.runKeepAlive(sessCtx, client)
+		}()
+		go func() {
+			defer sessWG.Done()
+			l.runHealthLoop(sessCtx, sess)
+		}()
 
 		waitErr := client.Wait()
+		stopCtxClose()
 		cancelSess()
 		l.invalidateSession(gen, sess)
+		sessWG.Wait()
 
 		if ctx.Err() != nil || l.authGate.IsHalted() {
 			return
@@ -419,11 +509,14 @@ func (l *sshLane) invalidateSession(gen uint64, sess *laneSession) {
 	_ = sess.client.Close()
 }
 
-// connectSerialized holds the shared auth mutex across dialing, SSH auth, and
-// error classification so a broken key or host key cannot burst past fail2ban.
+// connectSerialized acquires the context-cancellable auth semaphore across SSH
+// authentication and error classification so a broken key or host key cannot
+// burst past fail2ban.
 func (l *sshLane) connectSerialized(ctx context.Context) (*ssh.Client, time.Time, bool, error) {
-	l.authGate.mu.Lock()
-	defer l.authGate.mu.Unlock()
+	if err := l.authGate.Acquire(ctx); err != nil {
+		return nil, time.Time{}, false, err
+	}
+	defer l.authGate.Release()
 
 	if l.authGate.IsHalted() {
 		return nil, time.Time{}, false, errors.New("auth halted")
@@ -433,7 +526,7 @@ func (l *sshLane) connectSerialized(ctx context.Context) (*ssh.Client, time.Time
 	}
 
 	started := time.Now()
-	wsConn, err := l.wsDialer.Dial(ctx)
+	wsConn, err := l.dialTransport(ctx)
 	if err != nil {
 		return nil, started, false, err
 	}
@@ -455,18 +548,30 @@ func (l *sshLane) connectSerialized(ctx context.Context) (*ssh.Client, time.Time
 	resCh := make(chan sshResult, 1)
 	go func() {
 		_ = wsConn.SetDeadline(time.Now().Add(sshHandshakeTimeout))
-		c, ch, r, err := ssh.NewClientConn(wsConn, net.JoinHostPort(l.cfg.HostKeyAlias, "22"), sshCfg)
+		c, ch, r, err := ssh.NewClientConn(wsConn, l.hostKeyAddr, sshCfg)
 		if err == nil {
 			_ = wsConn.SetDeadline(time.Time{})
 		}
 		resCh <- sshResult{conn: c, chans: ch, reqs: r, err: err}
 	}()
 
+	hsTimer := time.NewTimer(sshHandshakeTimeout)
+	defer hsTimer.Stop()
+
 	var res sshResult
 	select {
 	case res = <-resCh:
+	case <-hsTimer.C:
+		_ = wsConn.Close()
+		if late := <-resCh; late.err == nil && late.conn != nil {
+			_ = late.conn.Close()
+		}
+		return nil, started, false, fmt.Errorf("ssh handshake timed out after %s", sshHandshakeTimeout)
 	case <-ctx.Done():
 		_ = wsConn.Close()
+		if late := <-resCh; late.err == nil && late.conn != nil {
+			_ = late.conn.Close()
+		}
 		return nil, started, false, ctx.Err()
 	}
 
@@ -478,6 +583,10 @@ func (l *sshLane) connectSerialized(ctx context.Context) (*ssh.Client, time.Time
 		}
 		return nil, started, false, res.err
 	}
+	if err := ctx.Err(); err != nil {
+		_ = res.conn.Close()
+		return nil, started, false, err
+	}
 
 	return ssh.NewClient(res.conn, res.chans, res.reqs), started, false, nil
 }
@@ -486,12 +595,24 @@ func isFatalAuthError(err error) bool {
 	if err == nil {
 		return false
 	}
+	var hkErr *fatalHostKeyError
+	if errors.As(err, &hkErr) {
+		return true
+	}
 	var keyErr *knownhosts.KeyError
 	if errors.As(err, &keyErr) {
 		return true
 	}
+	var algErr *ssh.AlgorithmNegotiationError
+	if errors.As(err, &algErr) {
+		return true
+	}
 	msg := err.Error()
 	return strings.Contains(msg, "unable to authenticate") ||
+		strings.Contains(msg, "Too many authentication failures") ||
+		strings.Contains(msg, "Max auth tries exceeded") ||
+		strings.Contains(msg, "ssh: disconnect, reason 2") ||
+		strings.Contains(msg, "no common algorithm for host key") ||
 		strings.Contains(msg, "host key mismatch") ||
 		strings.Contains(msg, "knownhosts:")
 }
@@ -526,6 +647,7 @@ func (l *sshLane) runKeepAlive(ctx context.Context, client *ssh.Client) {
 			case <-timer.C:
 				l.log.Printf("%s: keepalive timed out after %s; closing ssh", l.id, keepAliveTimeout)
 				_ = client.Close()
+				<-done
 				return
 			case <-ctx.Done():
 				timer.Stop()
@@ -549,7 +671,9 @@ func (l *sshLane) runHealthLoop(ctx context.Context, sess *laneSession) {
 		if !l.ready.Load() {
 			if ok {
 				consecutiveFailures = 0
-				l.ready.Store(true)
+				if !l.setReadyForGen(sess.gen, true) {
+					return
+				}
 				l.log.Printf("%s: ready (-> 127.0.0.1:%d)", l.id, l.spec.RemotePort)
 				if !l.waitOrWake(ctx, healthCheckInterval) {
 					return
@@ -573,7 +697,9 @@ func (l *sshLane) runHealthLoop(ctx context.Context, sess *laneSession) {
 		consecutiveFailures++
 		l.log.Printf("%s: health probe failed (%d/2)", l.id, consecutiveFailures)
 		if consecutiveFailures >= 2 {
-			l.ready.Store(false)
+			if !l.setReadyForGen(sess.gen, false) {
+				return
+			}
 			consecutiveFailures = 0
 			l.log.Printf("%s: marked unready after 2 failed health probes; recovering without closing ssh", l.id)
 			if !l.waitOrWake(ctx, probeRetryInterval) {

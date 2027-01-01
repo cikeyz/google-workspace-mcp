@@ -129,18 +129,19 @@ curl.exe -s -o NUL -m 8 -w "%{http_code}" http://127.0.0.1:8765/mcp
 ```
 
 `401` means the tunnel works and the daemon is asking for its bearer. `503`
-means the local proxy is running, but no SSH backend has passed its readiness
+means the local proxy is running, but no SSH lane has passed its readiness
 check yet. `000` means the proxy itself is down. In either failure case, read
-`ssh-tunnel.log` next to the config file:
+`ssh-tunnel.log` next to the config file (or set `TUNNEL_LOG_FILE` to override
+its location; `TUNNEL_NO_RAISE_PRIORITY=1` disables high priority for testing):
 
-- `not started`: another program, or a second copy of the script, is using the
-  relay port.
-- `Permission denied` or `Host key verification failed`: fix the key or
-  `known_hosts`, then restart the tunnel. The script halts automatic retries on
-  these errors so it does not trigger server `fail2ban` bans.
-- `no Cloudflare address reachable`: the laptop is offline or port 443 is blocked.
-- `Timeout, server 127.0.0.1 not responding`: the route dropped, or the process was
-  starved. Confirm that `bun` and `ssh` run at high priority.
+- `not started`: bad config/key/`known_hosts`, or another copy is already bound
+  to `relayPort` or a forward's `localPort`.
+- `FATAL auth or host-key error`: fix the SSH key or `known_hosts` entry, then
+  restart the tunnel. The binary halts automatic SSH retries on these errors so
+  it does not trigger server `fail2ban` bans.
+- `no Cloudflare edge reachable`: the laptop is offline or port 443 is blocked.
+- `keepalive timed out` or `ssh connect failed`: the route dropped, or the
+  process was starved. Confirm `ssh-tunnel.exe` is running at high priority.
 
 To cut off a lost laptop, delete its service token in Cloudflare and remove its key
 from `authorized_keys`.

@@ -24,19 +24,34 @@ type ProxyLane interface {
 	RoundTrip(req *http.Request, fresh bool) (*http.Response, error)
 }
 
+// ProxyHandle owns a local HTTP/1.1 proxy server and its shutdown lifecycle.
+type ProxyHandle struct {
+	Server   *http.Server
+	Listener net.Listener
+	done     chan struct{}
+}
+
+// Wait blocks until the proxy server and its shutdown routine have fully exited.
+func (h *ProxyHandle) Wait() {
+	if h != nil {
+		<-h.done
+	}
+}
+
 // StartHTTPProxy starts a local HTTP/1.1 keep-alive reverse proxy on 127.0.0.1:<port>
 // forwarding across ready lanes. It flushes SSE immediately, supports 101 WebSocket
-// upgrades natively, and never automatically retries non-idempotent requests.
+// upgrades natively (including TCP half-close), and never automatically retries
+// non-idempotent requests.
 func StartHTTPProxy(
 	ctx context.Context,
 	name string,
 	listenPort int,
 	getLanes func() []ProxyLane,
 	log *FileLogger,
-) (*http.Server, net.Listener, error) {
+) (*ProxyHandle, error) {
 	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", listenPort))
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s proxy listen 127.0.0.1:%d: %w", name, listenPort, err)
+		return nil, fmt.Errorf("%s proxy listen 127.0.0.1:%d: %w", name, listenPort, err)
 	}
 
 	rt := &poolRoundTripper{
@@ -79,23 +94,41 @@ func StartHTTPProxy(
 		Handler:           proxy,
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		// ReadTimeout and WriteTimeout stay 0 so long SSE / reasoning streams are unbounded.
 	}
 
+	handle := &ProxyHandle{
+		Server:   srv,
+		Listener: ln,
+		done:     make(chan struct{}),
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
+		defer wg.Done()
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			_ = srv.Close()
+		}
 	}()
 
 	go func() {
+		defer wg.Done()
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("%s: proxy serve error: %v", name, err)
 		}
 	}()
 
-	return srv, ln, nil
+	go func() {
+		wg.Wait()
+		close(handle.done)
+	}()
+
+	return handle, nil
 }
 
 var errNoReadyLane = errors.New("no healthy tunnel lane available")
@@ -115,7 +148,13 @@ func (p *poolRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 
 	safeBodyless := isSafeBodylessHTTP(req)
-	resp, err := p.dispatchOnce(chosen, req, false)
+	// Go's http.Transport auto-retries bodyless requests with Idempotency-Key /
+	// X-Idempotency-Key on reused connections. Routing non-safe keyed mutations
+	// through a fresh non-pooled connection preserves the header while strictly
+	// preventing unintended replays (RFC 9110 section 9.2.2).
+	forceFresh := !safeBodyless && hasIdempotencyKeyHeader(req)
+
+	resp, err := p.dispatchOnce(chosen, req, forceFresh)
 	if err == nil {
 		return resp, nil
 	}
@@ -145,12 +184,52 @@ func (p *poolRoundTripper) dispatchOnce(lane ProxyLane, req *http.Request, fresh
 		lane.DecInFlight()
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		if err := validateUpgradeResponse(req, resp); err != nil {
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			lane.DecInFlight()
+			return nil, err
+		}
+	}
 	if resp.Body == nil {
 		lane.DecInFlight()
 		return resp, nil
 	}
 	resp.Body = wrapUpgradedBody(resp.Body, lane.DecInFlight)
 	return resp, nil
+}
+
+// validateUpgradeResponse rejects invalid or mismatched 101 Switching Protocols
+// responses BEFORE Go's httputil.ReverseProxy.handleUpgradeResponse can return
+// without closing resp.Body (which would leak inFlight and the backend channel).
+func validateUpgradeResponse(req *http.Request, resp *http.Response) error {
+	reqUp := upgradeToken(req.Header)
+	resUp := upgradeToken(resp.Header)
+	if reqUp == "" || resUp == "" || !strings.EqualFold(reqUp, resUp) {
+		return fmt.Errorf("backend tried to switch protocol %q when %q was requested", resUp, reqUp)
+	}
+	if _, ok := resp.Body.(io.ReadWriteCloser); !ok {
+		return errors.New("internal error: 101 switching protocols response with non-writable body")
+	}
+	return nil
+}
+
+func upgradeToken(h http.Header) string {
+	hasUpgradeConn := false
+	for _, connVal := range h.Values("Connection") {
+		for _, tok := range strings.Split(connVal, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
+				hasUpgradeConn = true
+				break
+			}
+		}
+	}
+	if !hasUpgradeConn {
+		return ""
+	}
+	return strings.TrimSpace(h.Get("Upgrade"))
 }
 
 func (p *poolRoundTripper) pickLane(lanes []ProxyLane, excludeID string) ProxyLane {
@@ -176,7 +255,6 @@ func (p *poolRoundTripper) pickLane(lanes []ProxyLane, excludeID string) ProxyLa
 		}
 	}
 
-	// Start from a rotating offset so equal-load lanes share traffic evenly.
 	start := int(p.rr.Add(1)-1) % len(pool)
 	best := pool[start]
 	bestLoad := best.InFlight()
@@ -200,10 +278,14 @@ func isSafeBodylessHTTP(req *http.Request) bool {
 	if req.ContentLength > 0 || req.ContentLength == -1 {
 		return false
 	}
-	if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+	if len(req.Header.Values("Upgrade")) > 0 {
 		return false
 	}
 	return true
+}
+
+func hasIdempotencyKeyHeader(req *http.Request) bool {
+	return len(req.Header.Values("Idempotency-Key")) > 0 || len(req.Header.Values("X-Idempotency-Key")) > 0
 }
 
 func isTimeoutErr(err error) bool {
@@ -226,10 +308,22 @@ func (b *trackingBody) Close() error {
 	return err
 }
 
-// WrapReadWriteCloser preserves io.ReadWriteCloser when http.Response.Body is a
-// 101 Switching Protocols upgraded stream (Go httputil.ReverseProxy checks this!).
+type closeWriter interface {
+	CloseWrite() error
+}
+
+// wrapUpgradedBody preserves io.ReadWriteCloser and optional CloseWrite() when
+// http.Response.Body is a 101 Switching Protocols upgraded stream so Go's
+// httputil.ReverseProxy keeps bidirectional I/O and TCP half-close intact.
 func wrapUpgradedBody(body io.ReadCloser, onClose func()) io.ReadCloser {
 	if rwc, ok := body.(io.ReadWriteCloser); ok {
+		if cw, hasCW := body.(closeWriter); hasCW {
+			return &trackingRWCCloseWrite{
+				ReadWriteCloser: rwc,
+				cw:              cw,
+				onClose:         onClose,
+			}
+		}
 		return &trackingReadWriteCloser{
 			ReadWriteCloser: rwc,
 			onClose:         onClose,
@@ -245,6 +339,23 @@ type trackingReadWriteCloser struct {
 }
 
 func (b *trackingReadWriteCloser) Close() error {
+	err := b.ReadWriteCloser.Close()
+	b.once.Do(b.onClose)
+	return err
+}
+
+type trackingRWCCloseWrite struct {
+	io.ReadWriteCloser
+	cw      closeWriter
+	once    sync.Once
+	onClose func()
+}
+
+func (b *trackingRWCCloseWrite) CloseWrite() error {
+	return b.cw.CloseWrite()
+}
+
+func (b *trackingRWCCloseWrite) Close() error {
 	err := b.ReadWriteCloser.Close()
 	b.once.Do(b.onClose)
 	return err
