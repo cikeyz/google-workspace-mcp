@@ -294,66 +294,61 @@ export function parseWindowsCommandLine(commandLine: string): string[] {
   return args
 }
 
-export function matchesOrphanedTunnelCommandLine(
-  commandLine: string,
-  expected: {
-    relayPort: number
-    internalPort: number
-    remotePort: number
-    identityFile: string
-    sshUser: string
-  },
-): boolean {
-  const args = parseWindowsCommandLine(commandLine)
-  if (args.length < 2) return false
-  const wantPort = String(expected.relayPort)
-  const wantForward = `127.0.0.1:${expected.internalPort}:127.0.0.1:${expected.remotePort}`
-  const wantIdentity = resolve(expected.identityFile).toLowerCase()
-  const wantTarget = `${expected.sshUser}@127.0.0.1`
-
-  let matchedPort = false
-  let matchedForward = false
-  let matchedIdentity = false
-  let matchedTarget = false
-
-  for (let i = 1; i < args.length; i++) {
-    const arg = args[i]
-    const next = args[i + 1]
-    if (arg === '-p' && next !== undefined) {
-      if (next === wantPort) matchedPort = true
-      i++
-      continue
-    }
-    if (arg === '-L' && next !== undefined) {
-      if (next === wantForward) matchedForward = true
-      i++
-      continue
-    }
-    if (arg === '-i' && next !== undefined) {
-      if (resolve(next).toLowerCase() === wantIdentity) matchedIdentity = true
-      i++
-      continue
-    }
-    if (arg === '-F' || arg === '-o') {
-      i++
-      continue
-    }
-    if (arg === wantTarget) matchedTarget = true
-  }
-
-  return matchedPort && matchedForward && matchedIdentity && matchedTarget
+export type TunnelSshParams = {
+  relayPort: number
+  internalPort: number
+  remotePort: number
+  hostKeyAlias: string
+  identityFile: string
+  sshUser: string
 }
 
-async function isOrphanedTunnelSsh(
-  pid: number,
-  expected: {
-    relayPort: number
-    internalPort: number
-    remotePort: number
-    identityFile: string
-    sshUser: string
-  },
-): Promise<boolean> {
+export function buildTunnelSshArgs(params: TunnelSshParams): string[] {
+  return [
+    '-F', 'NUL',
+    '-NT',
+    '-p', String(params.relayPort),
+    ...[
+      'BatchMode=yes',
+      'IdentitiesOnly=yes',
+      'IdentityAgent=none',
+      'StrictHostKeyChecking=yes',
+      `HostKeyAlias=${params.hostKeyAlias}`,
+      'HostKeyAlgorithms=ssh-ed25519',
+      'Compression=no',
+      'ExitOnForwardFailure=yes',
+      'ConnectTimeout=12',
+      'ServerAliveInterval=3',
+      'ServerAliveCountMax=3',
+    ].flatMap(option => ['-o', option]),
+    '-i', params.identityFile,
+    '-L', `127.0.0.1:${params.internalPort}:127.0.0.1:${params.remotePort}`,
+    `${params.sshUser}@127.0.0.1`,
+  ]
+}
+
+export function matchesOrphanedTunnelCommandLine(
+  commandLine: string,
+  expected: TunnelSshParams,
+): boolean {
+  const args = parseWindowsCommandLine(commandLine)
+  const expectedArgs = buildTunnelSshArgs(expected)
+  if (args.length !== expectedArgs.length + 1) return false
+  if (!/(?:^|[\\/])ssh(?:\.exe)?$/i.test(args[0])) return false
+
+  for (let i = 0; i < expectedArgs.length; i++) {
+    const actual = args[i + 1]
+    const want = expectedArgs[i]
+    if (i > 0 && expectedArgs[i - 1] === '-i') {
+      if (resolve(actual).toLowerCase() !== resolve(want).toLowerCase()) return false
+      continue
+    }
+    if (actual !== want) return false
+  }
+  return true
+}
+
+async function isOrphanedTunnelSsh(pid: number, expected: TunnelSshParams): Promise<boolean> {
   const powershell = join(windowsDir(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if ($p -and $p.Name -ieq 'ssh.exe' -and $p.CommandLine) { [Console]::Out.Write($p.CommandLine) }`
   const result = await runProcessWithTimeout([powershell, '-NoProfile', '-NonInteractive', '-Command', script], 8000)
@@ -1738,6 +1733,7 @@ export async function startSupervisor(configFile?: string) {
                 relayPort: config.relayPort,
                 internalPort: state.port,
                 remotePort: service.remotePort,
+                hostKeyAlias: config.hostKeyAlias,
                 identityFile: config.identityFile,
                 sshUser: config.sshUser,
               })
@@ -1816,25 +1812,14 @@ export async function startSupervisor(configFile?: string) {
           ssh = Bun.spawn(
             [
               join(windowsDir(), 'System32', 'OpenSSH', 'ssh.exe'),
-              '-F', 'NUL',
-              '-NT',
-              '-p', String(config.relayPort),
-              ...[
-                'BatchMode=yes',
-                'IdentitiesOnly=yes',
-                'IdentityAgent=none',
-                'StrictHostKeyChecking=yes',
-                `HostKeyAlias=${config.hostKeyAlias}`,
-                'HostKeyAlgorithms=ssh-ed25519',
-                'Compression=no',
-                'ExitOnForwardFailure=yes',
-                'ConnectTimeout=12',
-                'ServerAliveInterval=3',
-                'ServerAliveCountMax=3',
-              ].flatMap(option => ['-o', option]),
-              '-i', config.identityFile,
-              '-L', `127.0.0.1:${state.port}:127.0.0.1:${service.remotePort}`,
-              `${config.sshUser}@127.0.0.1`,
+              ...buildTunnelSshArgs({
+                relayPort: config.relayPort,
+                internalPort: state.port,
+                remotePort: service.remotePort,
+                hostKeyAlias: config.hostKeyAlias,
+                identityFile: config.identityFile,
+                sshUser: config.sshUser,
+              }),
             ],
             { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe', windowsHide: true },
           )
