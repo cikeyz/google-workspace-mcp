@@ -26,6 +26,7 @@ func TestStdioRunReturnsOnClosedInput(t *testing.T) {
 }
 
 func TestServerAdvertisesTypedStagingToolsAndPrompts(t *testing.T) {
+	t.Setenv(exposureProfileEnv, "full")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	server := testServer()
@@ -42,17 +43,22 @@ func TestServerAdvertisesTypedStagingToolsAndPrompts(t *testing.T) {
 	}
 	defer clientSession.Close()
 
-	tools, err := clientSession.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	wantTools := map[string]bool{
+		"google_auth_status":       false,
+		"google_chat_add_reaction": false,
 		"google_write_list_staged": false,
 		"google_write_cancel":      false,
 		"google_write_commit":      false,
 		"google_write_approve":     false,
 	}
-	for _, tool := range tools.Tools {
+	for tool, err := range clientSession.Tools(ctx, nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		schema, ok := tool.OutputSchema.(map[string]any)
+		if !ok || schema["type"] != "object" {
+			t.Errorf("%s: expected object output schema, got %#v", tool.Name, tool.OutputSchema)
+		}
 		if _, ok := wantTools[tool.Name]; ok {
 			wantTools[tool.Name] = true
 			if tool.InputSchema == nil || tool.OutputSchema == nil {
@@ -174,6 +180,31 @@ func TestManifestWritesAreStagedBeforeDispatch(t *testing.T) {
 	}
 }
 
+func TestStagedListWrapsOnlyCallerOperations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	server := testServer()
+	client := connectStagingClient(t, ctx, server)
+	defer client.Close()
+	for _, owner := range []string{"other", "caller"} {
+		if _, err := server.Staged.Stage(staging.Operation{ID: owner + "-op", Owner: owner, Tool: "test_write"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := client.CallTool(ctx, &mcp.CallToolParams{
+		Name: "google_write_list_staged",
+		Meta: mcp.Meta{"principal": "caller"},
+	})
+	if err != nil || list.IsError {
+		t.Fatalf("list staged = %#v, err = %v", list, err)
+	}
+	envelope, _ := list.StructuredContent.(map[string]any)
+	items, _ := envelope["result"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["operation_id"] != "caller-op" {
+		t.Fatalf("wrong staged list: %#v", list.StructuredContent)
+	}
+}
+
 func TestStagingControlsAutonomousApprovalCancellationAndIdempotency(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -204,14 +235,10 @@ func TestStagingControlsAutonomousApprovalCancellationAndIdempotency(t *testing.
 	if err != nil || list.IsError {
 		t.Fatalf("list staged = %#v, err = %v", list, err)
 	}
-	if operations, ok := list.StructuredContent.([]any); ok {
-		if len(operations) != 0 {
-			t.Fatalf("unbound stateless list exposed operations = %d", len(operations))
-		}
-	} else if operations, ok := list.StructuredContent.([]staging.ListedOperation); ok {
-		if len(operations) != 0 {
-			t.Fatalf("unbound stateless list exposed operations = %d", len(operations))
-		}
+	envelope, _ := list.StructuredContent.(map[string]any)
+	operations, ok := envelope["result"].([]any)
+	if !ok || len(operations) != 0 {
+		t.Fatalf("unbound list should contain an empty result array, got %#v", list.StructuredContent)
 	}
 
 	commit, err := clientSession.CallTool(ctx, &mcp.CallToolParams{

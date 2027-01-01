@@ -220,8 +220,16 @@ func classifyFallbackError(envelope *toolErrorEnvelope, err error) bool {
 	return true
 }
 
+func resultEnvelopeSchema(result map[string]any) map[string]any {
+	return map[string]any{
+		"$schema":    "https://json-schema.org/draft/2020-12/schema",
+		"type":       "object",
+		"properties": map[string]any{"result": result},
+		"required":   []string{"result"},
+	}
+}
+
 func outputSchemaFor(descriptor registry.LegacyTool) map[string]any {
-	base := map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema"}
 	if descriptor.Name == "google_auth_status" {
 		return map[string]any{
 			"$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -237,26 +245,16 @@ func outputSchemaFor(descriptor registry.LegacyTool) map[string]any {
 	}
 	switch strings.ToLower(strings.TrimSpace(descriptor.ReturnType)) {
 	case "list", "array":
-		base["type"] = "array"
-		base["items"] = map[string]any{}
-		return base
-	case "dict", "object":
-		base["type"] = "object"
-		base["additionalProperties"] = true
-		return base
+		return resultEnvelopeSchema(map[string]any{"type": "array", "items": map[string]any{}})
 	case "str", "string":
-		base["type"] = "string"
-		return base
+		return resultEnvelopeSchema(map[string]any{"type": "string"})
 	case "bool", "boolean":
-		base["type"] = "boolean"
-		return base
+		return resultEnvelopeSchema(map[string]any{"type": "boolean"})
 	case "int", "integer":
-		base["type"] = "integer"
-		return base
+		return resultEnvelopeSchema(map[string]any{"type": "integer"})
 	case "float", "number":
-		base["type"] = "number"
-		return base
+		return resultEnvelopeSchema(map[string]any{"type": "number"})
 	default:
-		return nil
+		return hostedOutputSchema()
 	}
 }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed tool discovery for strict MCP clients. All tools now advertise object
+  output schemas. Read staged writes from `google_write_list_staged` under
+  `result`. Hosted arrays, scalars, and null use the same field. Existing
+  object responses keep their original fields.
 - Added an optional Windows tunnel script and guide for reaching a daemon on a
   private server through Cloudflare Access. It reconnects by itself and stays
   responsive when the laptop CPU is fully loaded.

@@ -139,24 +139,27 @@ type operationIDInput struct {
 	OperationID string `json:"operation_id" jsonschema:"the operation ID returned by a staged write"`
 }
 
+type stagedListResult struct {
+	Result []staging.ListedOperation `json:"result"`
+}
+
 func addStagingTools(server *Server) {
 	mcp.AddTool(server.MCP, &mcp.Tool{
 		Name:        "google_write_list_staged",
 		Title:       "List Staged Writes",
 		Description: "List staged Google Workspace writes belonging to this MCP caller in review order. Unbound stateless callers receive an empty list to avoid exposing another caller's pending mutations.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPointer(false)},
-		OutputSchema: map[string]any{
-			"$schema": "https://json-schema.org/draft/2020-12/schema",
-			"type":    "array",
-			"items":   map[string]any{"type": "object"},
-		},
-	}, func(_ context.Context, request *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, []staging.ListedOperation, error) {
+		OutputSchema: resultEnvelopeSchema(map[string]any{
+			"type":  "array",
+			"items": map[string]any{"type": "object"},
+		}),
+	}, func(_ context.Context, request *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, stagedListResult, error) {
 		server.Staged.AuditToolCall("google_write_list_staged", "staging", "listed", true)
 		owner := requestOwner(request)
 		if owner == "" {
-			return nil, []staging.ListedOperation{}, nil
+			return nil, stagedListResult{Result: []staging.ListedOperation{}}, nil
 		}
-		return nil, server.Staged.List(owner).Operations, nil
+		return nil, stagedListResult{Result: server.Staged.List(owner).Operations}, nil
 	})
 
 	mcp.AddTool(server.MCP, &mcp.Tool{

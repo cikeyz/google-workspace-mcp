@@ -11,6 +11,7 @@ import (
 	"github.com/cikeyz/google-workspace-mcp/internal/registry"
 	"github.com/cikeyz/google-workspace-mcp/internal/services"
 	"github.com/cikeyz/google-workspace-mcp/internal/staging"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestToolErrorPreservesTextAndStructuredEnvelope(t *testing.T) {
@@ -95,12 +96,34 @@ func TestDecodeObjectArgumentsRejectsJSONNull(t *testing.T) {
 
 func TestOutputSchemaForStringReturnType(t *testing.T) {
 	schema := outputSchemaFor(registry.LegacyTool{ReturnType: "str"})
-	if schema["type"] != "string" {
+	if schema["type"] != "object" || toolResultWithSchema("test", schema, "ok").IsError || !toolResultWithSchema("test", schema, 1).IsError {
 		t.Fatalf("schema = %#v", schema)
 	}
 	authSchema := outputSchemaFor(registry.LegacyTool{Name: "google_auth_status", ReturnType: "str"})
 	if authSchema["type"] != "object" {
 		t.Fatalf("auth schema = %#v", authSchema)
+	}
+}
+
+func TestHostedOutputUsesJSONObject(t *testing.T) {
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{
+		{[]int{1, 2}, `{"result":[1,2]}`},
+		{"hello", `{"result":"hello"}`},
+		{false, `{"result":false}`},
+		{42, `{"result":42}`},
+		{nil, `{"result":null}`},
+		{map[string]any{"ok": true}, `{"ok":true}`},
+		{struct{ Count int }{3}, `{"Count":3}`},
+		{json.RawMessage(`{"result":123}`), `{"result":123}`},
+	} {
+		got := toolResultWithSchema("test", hostedOutputSchema(), tc.value)
+		data, err := json.Marshal(got.StructuredContent)
+		if err != nil || got.IsError || string(data) != tc.want || got.Content[0].(*mcp.TextContent).Text != tc.want {
+			t.Errorf("value %#v: got %s, err %v, want %s in both outputs", tc.value, data, err, tc.want)
+		}
 	}
 }
 
