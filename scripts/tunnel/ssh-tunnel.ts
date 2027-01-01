@@ -6,7 +6,7 @@ import { appendFileSync, readFileSync, renameSync, statSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import tls from 'node:tls'
 
 export type ForwardConfig = {
@@ -37,7 +37,7 @@ export type ServiceSpec = {
   remotePort: number
   internalPorts: number[]
   probePath: string
-  probeExpectedStatuses: number[]
+  probeExpectedStatuses?: number[]
   responseHeaderTimeoutMs: number
 }
 
@@ -76,8 +76,6 @@ type FlowControlledWebSocket = WebSocket & {
   pause?: () => void
   resume?: () => void
 }
-
-const DEFAULT_PROBE_STATUSES = [200, 204, 301, 302, 304, 400, 401, 403, 404, 405]
 
 const HOP_BY_HOP = new Set([
   'connection',
@@ -143,13 +141,16 @@ function scheduleIdleTimer(socket: net.Socket, idleMs: number) {
   idleTimers.set(socket, timer)
 }
 
-export function createBackendAgent(idleSocketTimeoutMs = 60_000): http.Agent {
+export function createBackendAgent(
+  idleSocketTimeoutMs = 60_000,
+  options: { maxSockets?: number; maxFreeSockets?: number } = {},
+): http.Agent {
   const agent = new http.Agent({
     keepAlive: true,
     keepAliveMsecs: 15_000,
     scheduling: 'lifo',
-    maxFreeSockets: 4,
-    maxSockets: 64,
+    maxFreeSockets: options.maxFreeSockets ?? 4,
+    maxSockets: options.maxSockets ?? 64,
   })
   const hookedSockets = new WeakSet<net.Socket>()
   agent.on('free', (socket: net.Socket) => {
@@ -261,11 +262,97 @@ export async function findListeningPids(port: number): Promise<ListeningPidsResu
   return { status: 'occupied', pids: Array.from(pids) }
 }
 
+export function parseWindowsCommandLine(commandLine: string): string[] {
+  const args: string[] = []
+  let current = ''
+  let inQuotes = false
+  let tokenStarted = false
+  for (let i = 0; i < commandLine.length; i++) {
+    const ch = commandLine[i]
+    if (ch === '"') {
+      tokenStarted = true
+      if (inQuotes && commandLine[i + 1] === '"') {
+        current += '"'
+        i++
+      } else {
+        inQuotes = !inQuotes
+      }
+      continue
+    }
+    if (!inQuotes && /\s/.test(ch)) {
+      if (tokenStarted) {
+        args.push(current)
+        current = ''
+        tokenStarted = false
+      }
+      continue
+    }
+    tokenStarted = true
+    current += ch
+  }
+  if (tokenStarted) args.push(current)
+  return args
+}
+
+export function matchesOrphanedTunnelCommandLine(
+  commandLine: string,
+  expected: {
+    relayPort: number
+    internalPort: number
+    remotePort: number
+    identityFile: string
+    sshUser: string
+  },
+): boolean {
+  const args = parseWindowsCommandLine(commandLine)
+  if (args.length < 2) return false
+  const wantPort = String(expected.relayPort)
+  const wantForward = `127.0.0.1:${expected.internalPort}:127.0.0.1:${expected.remotePort}`
+  const wantIdentity = resolve(expected.identityFile).toLowerCase()
+  const wantTarget = `${expected.sshUser}@127.0.0.1`
+
+  let matchedPort = false
+  let matchedForward = false
+  let matchedIdentity = false
+  let matchedTarget = false
+
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]
+    const next = args[i + 1]
+    if (arg === '-p' && next !== undefined) {
+      if (next === wantPort) matchedPort = true
+      i++
+      continue
+    }
+    if (arg === '-L' && next !== undefined) {
+      if (next === wantForward) matchedForward = true
+      i++
+      continue
+    }
+    if (arg === '-i' && next !== undefined) {
+      if (resolve(next).toLowerCase() === wantIdentity) matchedIdentity = true
+      i++
+      continue
+    }
+    if (arg === '-F' || arg === '-o') {
+      i++
+      continue
+    }
+    if (arg === wantTarget) matchedTarget = true
+  }
+
+  return matchedPort && matchedForward && matchedIdentity && matchedTarget
+}
+
 async function isOrphanedTunnelSsh(
   pid: number,
-  relayPort: number,
-  internalPort: number,
-  identityFile: string,
+  expected: {
+    relayPort: number
+    internalPort: number
+    remotePort: number
+    identityFile: string
+    sshUser: string
+  },
 ): Promise<boolean> {
   const powershell = join(windowsDir(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if ($p -and $p.Name -ieq 'ssh.exe' -and $p.CommandLine) { [Console]::Out.Write($p.CommandLine) }`
@@ -273,13 +360,7 @@ async function isOrphanedTunnelSsh(
   if (!result || result.code !== 0) return false
   const commandLine = result.text.trim()
   if (!commandLine) return false
-  const portFlag = new RegExp(`(?:^|\\s)-p\\s+${relayPort}(?:\\s|$)`)
-  const keyName = basename(identityFile)
-  return (
-    portFlag.test(commandLine) &&
-    commandLine.includes(`127.0.0.1:${internalPort}:`) &&
-    commandLine.toLowerCase().includes(keyName.toLowerCase())
-  )
+  return matchesOrphanedTunnelCommandLine(commandLine, expected)
 }
 
 function stripHopByHopHeaders(
@@ -421,7 +502,7 @@ export function resolveServiceSpecs(config: Config): ServiceSpec[] {
     probeExpectedStatuses:
       fwd.probeExpectedStatuses && fwd.probeExpectedStatuses.length > 0
         ? [...fwd.probeExpectedStatuses]
-        : [...DEFAULT_PROBE_STATUSES],
+        : undefined,
     responseHeaderTimeoutMs: fwd.responseHeaderTimeoutMs ?? 0,
   }))
 }
@@ -1046,7 +1127,7 @@ export function probeBackendHttp(
   port: number,
   path: string,
   agent: http.Agent,
-  expectedStatuses: number[] = DEFAULT_PROBE_STATUSES,
+  expectedStatuses?: number[],
   timeoutMs = 4000,
 ): Promise<boolean> {
   return new Promise(resolvePromise => {
@@ -1081,7 +1162,10 @@ export function probeBackendHttp(
         },
         res => {
           const status = res.statusCode ?? 0
-          const ok = expectedStatuses.includes(status)
+          const ok =
+            expectedStatuses && expectedStatuses.length > 0
+              ? expectedStatuses.includes(status)
+              : status >= 200 && status < 500
           const socket = res.socket ?? req?.socket ?? null
           res.resume()
 
@@ -1251,6 +1335,12 @@ export async function startSupervisor(configFile?: string) {
           clearHeaderTimer()
           local.destroy()
         }
+        return
+      }
+      if (headerEnd + 4 > SWAP_HEADER_CAP) {
+        headerDone = true
+        clearHeaderTimer()
+        local.destroy()
         return
       }
       headerDone = true
@@ -1488,13 +1578,14 @@ export async function startSupervisor(configFile?: string) {
     service: ServiceSpec,
     state: BackendState,
     gen: number,
-    agent: http.Agent,
     pid: number,
     ssh: Bun.Subprocess,
     exitPromise: Promise<number>,
     isExited: () => boolean,
   ) {
     const genOk = () => !isExited() && state.generation === gen
+    // Dedicated probe agent keeps health checks isolated when the application pool is saturated.
+    const probeAgent = createBackendAgent(60_000, { maxSockets: 4, maxFreeSockets: 1 })
 
     let wakeResolve: (() => void) | null = null
     let wakePending = false
@@ -1551,7 +1642,7 @@ export async function startSupervisor(configFile?: string) {
             const ok = await probeBackendHttp(
               state.port,
               service.probePath,
-              agent,
+              probeAgent,
               service.probeExpectedStatuses,
               4000,
             )
@@ -1597,7 +1688,7 @@ export async function startSupervisor(configFile?: string) {
           const ok = await probeBackendHttp(
             state.port,
             service.probePath,
-            agent,
+            probeAgent,
             service.probeExpectedStatuses,
             4000,
           )
@@ -1619,6 +1710,7 @@ export async function startSupervisor(configFile?: string) {
       }
     } finally {
       slotReprobes.delete(wake)
+      probeAgent.destroy()
     }
   }
 
@@ -1642,9 +1734,18 @@ export async function startSupervisor(configFile?: string) {
             let killedOrphan = false
             for (const pid of occupancy.pids) {
               if (shared.authHalted) return
-              const orphan = await isOrphanedTunnelSsh(pid, config.relayPort, state.port, config.identityFile)
+              const orphan = await isOrphanedTunnelSsh(pid, {
+                relayPort: config.relayPort,
+                internalPort: state.port,
+                remotePort: service.remotePort,
+                identityFile: config.identityFile,
+                sshUser: config.sshUser,
+              })
               if (shared.authHalted) return
               if (!orphan) continue
+              const recheck = await findListeningPids(state.port)
+              if (shared.authHalted) return
+              if (recheck.status !== 'occupied' || !recheck.pids.includes(pid)) continue
               try {
                 process.kill(pid, 'SIGKILL')
                 log(`${state.id}: startup cleanup killed orphaned ssh pid ${pid} holding 127.0.0.1:${state.port}`)
@@ -1707,7 +1808,6 @@ export async function startSupervisor(configFile?: string) {
         }
 
         const gen = ++state.generation
-        const agent = state.agent
         state.ready = false
         const started = Date.now()
 
@@ -1768,7 +1868,6 @@ export async function startSupervisor(configFile?: string) {
           exited = true
           activeChildren.delete(ssh)
           if (state.generation === gen) state.invalidate()
-          releaseAuthOnce()
           return code
         })
 
@@ -1791,7 +1890,7 @@ export async function startSupervisor(configFile?: string) {
 
         if (pidVerified) {
           releaseAuthOnce()
-          void monitorBackend(service, state, gen, agent, ssh.pid, ssh, exitPromise, () => exited).catch(error => {
+          void monitorBackend(service, state, gen, ssh.pid, ssh, exitPromise, () => exited).catch(error => {
             log(`${state.id}: monitor loop error: ${error}`)
           })
         } else if (!exited) {
@@ -1825,14 +1924,16 @@ export async function startSupervisor(configFile?: string) {
         }
 
         const [code, stderrText] = await Promise.all([exitPromise, readStderr])
-        releaseAuthOnce()
         const reason = stderrText.trim().replace(/\s+/g, ' ').slice(-300)
 
         if (AUTH_ERROR_RE.test(reason)) {
           shared.authHalted = true
+          releaseAuthOnce()
           log(`${state.id}: FATAL auth or host-key error; halting ALL automatic SSH retries to protect server fail2ban. Fix the SSH key or known_hosts entry and restart the tunnel. (${reason})`)
           return
         }
+
+        releaseAuthOnce()
 
         if (shared.authHalted) {
           log(`${state.id}: ssh ${ssh.pid} ended code ${code} while the auth halt is active; not retrying. ${reason}`)

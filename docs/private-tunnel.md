@@ -119,8 +119,10 @@ accepts a new one.
 curl.exe -s -o NUL -m 8 -w "%{http_code}" http://127.0.0.1:8765/mcp
 ```
 
-`401` means the tunnel works and the daemon is asking for its bearer. `000` means
-the tunnel is down. In that case, read `ssh-tunnel.log` next to the config file:
+`401` means the tunnel works and the daemon is asking for its bearer. `503`
+means the local proxy is running, but no SSH backend has passed its readiness
+check yet. `000` means the proxy itself is down. In either failure case, read
+`ssh-tunnel.log` next to the config file:
 
 - `not started`: another program, or a second copy of the script, is using the
   relay port.
