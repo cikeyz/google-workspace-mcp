@@ -10,18 +10,30 @@ when the route to the server drops packets, or when port 22 should be closed.
 ## How it works
 
 ```text
-MCP client > 127.0.0.1:8765 > ssh > 127.0.0.1:18322 (relay) > Cloudflare Access
+MCP client > 127.0.0.1:8765 (HTTP/1.1 keep-alive proxy) > ssh -L (internal port)
+  > 127.0.0.1:18322 (relay) > TLS-raced Cloudflare edge > Cloudflare Access
   > cloudflared on the server > sshd > 127.0.0.1:8765
 ```
 
-[`ssh-tunnel.ts`](../scripts/tunnel/ssh-tunnel.ts) runs the relay and one `ssh`
-process for each forward:
+[`ssh-tunnel.ts`](../scripts/tunnel/ssh-tunnel.ts) runs the relay, a local
+HTTP/1.1 keep-alive proxy for each forward, and one or more `ssh` backends:
 
-- It races the configured Cloudflare addresses on each connection and uses the
-  first one that accepts three connections in a row. TLS still checks the
-  certificate against the tunnel hostname.
-- `ssh` treats the line as dead after about 9 seconds of silence. The script
-  then reconnects within a second, or up to 10 after repeated failures.
+- Each forward reuses warm HTTP/1.1 sockets over `ssh`, avoiding the extra SSH
+  channel-open round trip on every fresh local connection. Active streams (such
+  as SSE) have no inactivity timeout, while idle pooled sockets close at 60 s
+  (before the daemon's 2-minute idle timeout).
+- Safe bodyless `GET`/`HEAD` requests retry once on a fresh socket (or healthy
+  sibling backend when pooled) if a reused socket resets before any response.
+  Non-idempotent requests such as `POST` are never retried automatically.
+- It races the configured Cloudflare addresses using two verified TLS handshakes
+  each (pinning resolved IPv4 addresses and briefly caching the winner) so
+  slow-TLS edges lose the race.
+- `ssh` spawns and authentication are serialized across slots. On an
+  authentication or host-key error, the script halts automatic retries to avoid
+  triggering server `fail2ban` lockouts.
+- `ssh` treats the line as dead after about 9 seconds of silence and reconnects
+  with jittered backoff. A wall-clock wake detector clears stale pooled sockets
+  and reprobes backends after laptop sleep.
 - It raises itself and `ssh` to high CPU priority. Task Scheduler starts tasks
   below normal by default. On a laptop at 100% CPU, that froze the tunnel long
   enough for `ssh` to give up, while the server was idle.
@@ -71,6 +83,12 @@ accepts a new one.
    - `hostKeyAlias` is the server's name or address as it appears in `known_hosts`.
    - `edges` is optional. Add Cloudflare IPv4 addresses that you have measured as
      reliable. The hostname itself is always tried too.
+   - Each entry in `forwards` supports optional fields: `internalPorts` (provide
+     two or more loopback ports to run parallel pooled SSH tunnels for failover
+     and concurrency; omit to auto-allocate one port), `probePath` (default `/`),
+     `probeExpectedStatuses` (HTTP statuses accepted as healthy; defaults to
+     non-5xx statuses), and `responseHeaderTimeoutMs` (default `0`, unlimited for
+     streaming daemons).
 2. The config holds a secret and the key has no passphrase, so let only your account
    read them. `ssh` refuses a key that other accounts can read:
 
@@ -101,13 +119,16 @@ accepts a new one.
 curl.exe -s -o NUL -m 8 -w "%{http_code}" http://127.0.0.1:8765/mcp
 ```
 
-`401` means the tunnel works and the daemon is asking for its bearer. `000` means
-the tunnel is down. In that case, read `ssh-tunnel.log` next to the config file:
+`401` means the tunnel works and the daemon is asking for its bearer. `503`
+means the local proxy is running, but no SSH backend has passed its readiness
+check yet. `000` means the proxy itself is down. In either failure case, read
+`ssh-tunnel.log` next to the config file:
 
 - `not started`: another program, or a second copy of the script, is using the
   relay port.
 - `Permission denied` or `Host key verification failed`: fix the key or
-  `known_hosts`. The script waits 5 minutes between these attempts.
+  `known_hosts`, then restart the tunnel. The script halts automatic retries on
+  these errors so it does not trigger server `fail2ban` bans.
 - `no Cloudflare address reachable`: the laptop is offline or port 443 is blocked.
 - `Timeout, server 127.0.0.1 not responding`: the route dropped, or the process was
   starved. Confirm that `bun` and `ssh` run at high priority.

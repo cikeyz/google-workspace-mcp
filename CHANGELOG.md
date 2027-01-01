@@ -7,8 +7,9 @@
   `result`. Hosted arrays, scalars, and null use the same field. Existing
   object responses keep their original fields.
 - Added an optional Windows tunnel script and guide for reaching a daemon on a
-  private server through Cloudflare Access. It reconnects by itself and stays
-  responsive when the laptop CPU is fully loaded.
+  private server through Cloudflare Access, with a local HTTP/1.1 keep-alive
+  proxy, optional multi-tunnel pooling, TLS edge racing, auth-failure halt
+  protection, and high-priority CPU scheduling.
 
 ## v3.1.1 (2026-12-21) - Blind benchmark remediation
 
