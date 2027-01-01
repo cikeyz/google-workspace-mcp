@@ -704,20 +704,47 @@ func TestProxyUpgrade101HalfCloseAndMismatchGuard(t *testing.T) {
 	}
 	waitForInFlightZero(t, lane, time.Second)
 
-	// 4. Non-ASCII Kelvin sign ("websoc\u212aet" vs "websocket") must be rejected by validateUpgradeResponse.
-	badReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/ws", nil)
-	badReq.Header.Set("Connection", "Upgrade")
-	badReq.Header.Set("Upgrade", "websocket")
-	badResp := &http.Response{
+	// 4. Non-ASCII Upgrade tokens (Kelvin sign, Unicode NBSP) must be rejected by
+	// validateUpgradeResponse even when resp.Body is a valid io.ReadWriteCloser.
+	badTokens := []string{"websoc\u212aet", "websocket\u00a0", "\u00a0websocket"}
+	for _, tok := range badTokens {
+		p1, p2 := net.Pipe()
+		badReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/ws", nil)
+		badReq.Header.Set("Connection", "Upgrade")
+		badReq.Header.Set("Upgrade", "websocket")
+		badResp := &http.Response{
+			StatusCode: http.StatusSwitchingProtocols,
+			Header: http.Header{
+				"Connection": []string{"Upgrade"},
+				"Upgrade":    []string{tok},
+			},
+			Body: p1,
+		}
+		err := validateUpgradeResponse(badReq, badResp)
+		_ = p1.Close()
+		_ = p2.Close()
+		if err == nil {
+			t.Fatalf("expected validateUpgradeResponse to reject Upgrade token %q", tok)
+		}
+	}
+	// Sanity check: valid ASCII case-insensitive match with ReadWriteCloser passes.
+	okP1, okP2 := net.Pipe()
+	okReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/ws", nil)
+	okReq.Header.Set("Connection", "Upgrade")
+	okReq.Header.Set("Upgrade", "websocket")
+	okResp := &http.Response{
 		StatusCode: http.StatusSwitchingProtocols,
 		Header: http.Header{
 			"Connection": []string{"Upgrade"},
-			"Upgrade":    []string{"websoc\u212aet"},
+			"Upgrade":    []string{"WebSocket"},
 		},
-		Body: io.NopCloser(strings.NewReader("")),
+		Body: okP1,
 	}
-	if err := validateUpgradeResponse(badReq, badResp); err == nil {
-		t.Fatal("expected validateUpgradeResponse to reject non-ASCII Upgrade token")
+	okErr := validateUpgradeResponse(okReq, okResp)
+	_ = okP1.Close()
+	_ = okP2.Close()
+	if okErr != nil {
+		t.Fatalf("expected valid ASCII Upgrade token to pass, got %v", okErr)
 	}
 }
 

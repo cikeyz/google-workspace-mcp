@@ -8,10 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // ProxyLane is the interface a Lane exposes to the local HTTP/1.1 proxy.
@@ -248,19 +249,10 @@ func asciiEqualFold(a, b string) bool {
 }
 
 func upgradeToken(h http.Header) string {
-	hasUpgradeConn := false
-	for _, connVal := range h.Values("Connection") {
-		for _, tok := range strings.Split(connVal, ",") {
-			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
-				hasUpgradeConn = true
-				break
-			}
-		}
-	}
-	if !hasUpgradeConn {
+	if !httpguts.HeaderValuesContainsToken(h["Connection"], "Upgrade") {
 		return ""
 	}
-	return strings.TrimSpace(h.Get("Upgrade"))
+	return h.Get("Upgrade")
 }
 
 func (p *poolRoundTripper) pickLane(lanes []ProxyLane, excludeID string) ProxyLane {
