@@ -149,10 +149,10 @@ func (p *poolRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 
 	safeBodyless := isSafeBodylessHTTP(req)
 	// Go's http.Transport auto-retries bodyless requests with Idempotency-Key /
-	// X-Idempotency-Key on reused connections. Routing non-safe keyed mutations
-	// through a fresh non-pooled connection preserves the header while strictly
-	// preventing unintended replays (RFC 9110 section 9.2.2).
-	forceFresh := !safeBodyless && hasIdempotencyKeyHeader(req)
+	// X-Idempotency-Key and GET/HEAD Upgrade requests on reused connections.
+	// Routing keyed mutations and Upgrade requests through a fresh non-pooled
+	// connection preserves headers while strictly preventing unintended replays.
+	forceFresh := !safeBodyless && (hasIdempotencyKeyHeader(req) || len(req.Header.Values("Upgrade")) > 0)
 
 	resp, err := p.dispatchOnce(chosen, req, forceFresh)
 	if err == nil {
@@ -207,13 +207,44 @@ func (p *poolRoundTripper) dispatchOnce(lane ProxyLane, req *http.Request, fresh
 func validateUpgradeResponse(req *http.Request, resp *http.Response) error {
 	reqUp := upgradeToken(req.Header)
 	resUp := upgradeToken(resp.Header)
-	if reqUp == "" || resUp == "" || !strings.EqualFold(reqUp, resUp) {
+	if !isPrintableASCII(reqUp) || !isPrintableASCII(resUp) || !asciiEqualFold(reqUp, resUp) {
 		return fmt.Errorf("backend tried to switch protocol %q when %q was requested", resUp, reqUp)
 	}
 	if _, ok := resp.Body.(io.ReadWriteCloser); !ok {
 		return errors.New("internal error: 101 switching protocols response with non-writable body")
 	}
 	return nil
+}
+
+func isPrintableASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
 }
 
 func upgradeToken(h http.Header) string {

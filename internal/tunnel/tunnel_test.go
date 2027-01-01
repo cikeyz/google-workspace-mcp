@@ -524,13 +524,60 @@ func TestProxyPostNeverRetriedAndSafeGetFailsOver(t *testing.T) {
 		}
 	}
 
-	// Non-websocket Upgrade GET is excluded from safe retry.
+	// Non-websocket Upgrade GET is excluded from safe retry AND never replayed on a warmed socket.
 	upgReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/upg", nil)
 	upgReq.Header.Set("Connection", "Upgrade")
 	upgReq.Header.Set("Upgrade", "echo")
 	if isSafeBodylessHTTP(upgReq) {
 		t.Fatal("GET with Upgrade: echo must not be classified as retryable safe HTTP")
 	}
+
+	var upgCount atomic.Int32
+	upgDropSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/warm" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		upgCount.Add(1)
+		hj, ok := w.(http.Hijacker)
+		if ok {
+			if c, _, err := hj.Hijack(); err == nil {
+				_ = c.Close()
+			}
+		}
+	}))
+	defer upgDropSrv.Close()
+	upgLane := newMockLane("upg-drop#1", upgDropSrv.Listener.Addr().String(), 0)
+	defer upgLane.Close()
+	h3, err := StartHTTPProxy(ctx, "upg-noreplay", 0, func() []ProxyLane { return []ProxyLane{upgLane} }, nil)
+	if err != nil {
+		t.Fatalf("StartHTTPProxy upg-noreplay: %v", err)
+	}
+	defer func() {
+		cancel()
+		h3.Wait()
+	}()
+	url3 := "http://" + h3.Listener.Addr().String()
+	w3, err := http.Get(url3 + "/warm")
+	if err != nil {
+		t.Fatalf("warm3: %v", err)
+	}
+	_ = w3.Body.Close()
+
+	rawUpgConn, err := net.Dial("tcp4", h3.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial upg-noreplay: %v", err)
+	}
+	_, _ = io.WriteString(rawUpgConn, "GET /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+	upgStatus, _ := bufio.NewReader(rawUpgConn).ReadString('\n')
+	_ = rawUpgConn.Close()
+	if !strings.HasPrefix(upgStatus, "HTTP/1.1 502 ") {
+		t.Fatalf("dropped Upgrade expected 502, got %q", upgStatus)
+	}
+	if got := upgCount.Load(); got != 1 {
+		t.Fatalf("Upgrade GET was replayed %d times, expected 1", got)
+	}
+	waitForInFlightZero(t, upgLane, time.Second)
 }
 
 func TestProxyUpgrade101HalfCloseAndMismatchGuard(t *testing.T) {
@@ -656,6 +703,22 @@ func TestProxyUpgrade101HalfCloseAndMismatchGuard(t *testing.T) {
 		t.Fatalf("mismatched 101 expected 502, got %q err=%v", mmStatus, err)
 	}
 	waitForInFlightZero(t, lane, time.Second)
+
+	// 4. Non-ASCII Kelvin sign ("websoc\u212aet" vs "websocket") must be rejected by validateUpgradeResponse.
+	badReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/ws", nil)
+	badReq.Header.Set("Connection", "Upgrade")
+	badReq.Header.Set("Upgrade", "websocket")
+	badResp := &http.Response{
+		StatusCode: http.StatusSwitchingProtocols,
+		Header: http.Header{
+			"Connection": []string{"Upgrade"},
+			"Upgrade":    []string{"websoc\u212aet"},
+		},
+		Body: io.NopCloser(strings.NewReader("")),
+	}
+	if err := validateUpgradeResponse(badReq, badResp); err == nil {
+		t.Fatal("expected validateUpgradeResponse to reject non-ASCII Upgrade token")
+	}
 }
 
 func TestProbeHTTPAndHeaderTimeout(t *testing.T) {
@@ -958,6 +1021,29 @@ func TestFileLoggerRotation(t *testing.T) {
 	}
 	if !strings.Contains(string(cur), "second line") {
 		t.Fatalf("active log missing second line: %q", string(cur))
+	}
+
+	// If backup path is blocked by an existing directory, rotateLocked must NOT truncate the active log.
+	dir2 := t.TempDir()
+	keepPath := filepath.Join(dir2, "keep.log")
+	if err := os.WriteFile(keepPath, []byte("precious diagnostic line\n"), 0o600); err != nil {
+		t.Fatalf("write keep.log: %v", err)
+	}
+	if err := os.Mkdir(keepPath+".1", 0o700); err != nil {
+		t.Fatalf("mkdir blocking backup: %v", err)
+	}
+	// Put a file inside the directory so os.Remove(backup) also fails.
+	if err := os.WriteFile(filepath.Join(keepPath+".1", "lock"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write lock file: %v", err)
+	}
+	keepLogger := &FileLogger{path: keepPath, maxBytes: 1}
+	keepLogger.Printf("appended line")
+	kept, err := os.ReadFile(keepPath)
+	if err != nil {
+		t.Fatalf("read keep.log: %v", err)
+	}
+	if !strings.Contains(string(kept), "precious diagnostic line") {
+		t.Fatalf("rotateLocked truncated active log when backup failed: %q", string(kept))
 	}
 }
 

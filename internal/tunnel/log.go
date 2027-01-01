@@ -67,13 +67,20 @@ func (l *FileLogger) rotateLocked() {
 	if err := os.Rename(l.path, backup); err == nil {
 		return
 	}
-	// Fallback: copy current content to .1, then truncate in place.
-	if src, err := os.Open(l.path); err == nil {
-		if dst, err := os.OpenFile(backup, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
-			_, _ = io.Copy(dst, src)
-			_ = dst.Close()
-		}
-		_ = src.Close()
+	// Fallback: copy current content to .1, and truncate in place only if the backup completed cleanly.
+	src, err := os.Open(l.path)
+	if err != nil {
+		return
 	}
-	_ = os.Truncate(l.path, 0)
+	dst, err := os.OpenFile(backup, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		_ = src.Close()
+		return
+	}
+	_, copyErr := io.Copy(dst, src)
+	closeErr := dst.Close()
+	_ = src.Close()
+	if copyErr == nil && closeErr == nil {
+		_ = os.Truncate(l.path, 0)
+	}
 }
