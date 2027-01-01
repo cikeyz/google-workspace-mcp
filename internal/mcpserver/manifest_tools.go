@@ -309,6 +309,14 @@ func toolResultWithSchema(operation string, schema map[string]any, value any) *m
 	if err != nil {
 		return toolErrorFor(operation, fmt.Errorf("marshal tool output: %w", err))
 	}
+	// Use the wire shape so structs and custom JSON objects stay unwrapped.
+	if data[0] != '{' {
+		value = map[string]any{"result": value}
+		data, err = json.Marshal(value)
+		if err != nil {
+			return toolErrorFor(operation, fmt.Errorf("marshal result envelope: %w", err))
+		}
+	}
 	if err := registry.ValidateOutput(schema, value); err != nil {
 		return toolErrorFor(operation, fmt.Errorf("tool output validation failed: %w", err))
 	}

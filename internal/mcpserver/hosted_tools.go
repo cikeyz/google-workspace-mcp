@@ -52,7 +52,7 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 func hostedOutputSchema() map[string]any {
 	return map[string]any{
 		"$schema":              "https://json-schema.org/draft/2020-12/schema",
-		"type":                 []any{"object", "array", "string", "number", "boolean", "null"},
+		"type":                 "object",
 		"additionalProperties": true,
 	}
 }
