@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/registry"
+	"github.com/cikeyz/google-workspace-mcp/internal/services"
 	"github.com/cikeyz/google-workspace-mcp/internal/staging"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -193,10 +194,34 @@ func TestFaviconHTTPHandlerDefaultCustomAndValidation(t *testing.T) {
 	}
 	t.Setenv(serverIconEnvVar, oversizedPath)
 
-	fallbackRec := httptest.NewRecorder()
-	handler.ServeHTTP(fallbackRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/favicon.ico", nil))
-	if fallbackRec.Code != http.StatusOK || fallbackRec.Header().Get("Content-Type") != "image/svg+xml" {
-		t.Fatalf("oversized icon should fall back to default SVG, got status=%d ct=%q", fallbackRec.Code, fallbackRec.Header().Get("Content-Type"))
+	// Non-SVG XML file named .svg must fall back to default SVG.
+	fakeSVG := filepath.Join(t.TempDir(), "fake.svg")
+	if err := os.WriteFile(fakeSVG, []byte(`<?xml version="1.0"?><note>not svg</note>`), 0o600); err != nil {
+		t.Fatalf("write fake svg: %v", err)
+	}
+	t.Setenv(serverIconEnvVar, fakeSVG)
+	fakeRec := httptest.NewRecorder()
+	handler.ServeHTTP(fakeRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/favicon.ico", nil))
+	if fakeRec.Code != http.StatusOK || !bytes.Contains(fakeRec.Body.Bytes(), []byte(defaultServerIconSVG)) {
+		t.Fatalf("non-SVG XML should fall back to default SVG")
+	}
+
+	// Medium custom PNG (> 4 KiB, <= 24 KiB) is served by /favicon.ico while
+	// serverIcons() keeps inline _meta compact by falling back to default SVG.
+	mediumPath := filepath.Join(t.TempDir(), "medium.png")
+	medium := append(append([]byte{}, minimalPNG...), make([]byte, maxInlineServerIconSize+512)...)
+	if err := os.WriteFile(mediumPath, medium, 0o600); err != nil {
+		t.Fatalf("write medium png: %v", err)
+	}
+	t.Setenv(serverIconEnvVar, mediumPath)
+	medRec := httptest.NewRecorder()
+	handler.ServeHTTP(medRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8765/favicon.ico", nil))
+	if medRec.Code != http.StatusOK || medRec.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("medium png should be served by /favicon.ico, got status=%d ct=%q", medRec.Code, medRec.Header().Get("Content-Type"))
+	}
+	inline := serverIcons(nil)
+	if len(inline) != 1 || inline[0].MIMEType != "image/svg+xml" {
+		t.Fatalf("inline serverIcons should stay compact for >4KiB icons, got %#v", inline)
 	}
 }
 
@@ -238,6 +263,18 @@ func TestVendorNamespacedMetaErrorHintsAndAnnotations(t *testing.T) {
 		t.Fatalf("google_gmail_trash_message should have DestructiveHint=true, got %#v", trashMsg)
 	}
 
+	createFilter := hostedCapabilityAnnotations("Create Filter", registry.UniqueHostedCapability{
+		ProposedName: "google_gmail_create_filter",
+		Mutability:   "write",
+	})
+	if createFilter.DestructiveHint == nil || !*createFilter.DestructiveHint {
+		t.Fatalf("google_gmail_create_filter should stay DestructiveHint=true, got %#v", createFilter)
+	}
+	unconfigured := classifyToolError("google_drive_search", errors.New("google api client is not configured"))
+	if strings.Contains(strings.ToLower(unconfigured.Hint), "transient") {
+		t.Fatalf("unconfigured client should not get transient hint, got %#v", unconfigured)
+	}
+
 	link := driveResourceLink(map[string]any{
 		"id":          "file123",
 		"name":        "Report.pdf",
@@ -254,7 +291,7 @@ func TestVendorNamespacedMetaErrorHintsAndAnnotations(t *testing.T) {
 }
 
 func TestBatchReadReportsProgressWhenRequested(t *testing.T) {
-	server := NewWithManagerAndDispatcher(staging.New(time.Hour, 16), nil, nil)
+	server := NewWithManagerAndDispatcher(staging.New(time.Hour, 16), &services.Dispatcher{}, nil)
 	ctx := context.Background()
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	if _, err := server.MCP.Connect(ctx, serverTransport, nil); err != nil {
@@ -301,20 +338,48 @@ func TestBatchReadReportsProgressWhenRequested(t *testing.T) {
 		t.Fatalf("missing expected tools in tools/list: batch=%v list_staged=%v", foundBatch, foundListStaged)
 	}
 
-	// Execute batch helper with progress callback directly to verify monotonic reporting.
-	var reported []int
-	executeReadBatchWithProgress(ctx, server, workspaceBatchInput{
-		Calls: []BatchCall{
-			{ID: "a", Tool: "unknown_tool"},
-			{ID: "b", Tool: "unknown_tool"},
+	// Send an actual MCP tools/call with a progressToken and assert monotonic notifications.
+	params := &mcp.CallToolParams{
+		Name: "google_workspace_batch_read",
+		Arguments: map[string]any{
+			"calls": []map[string]any{
+				{"id": "a", "tool": "unknown_tool"},
+				{"id": "b", "tool": "unknown_tool"},
+			},
 		},
-	}, func(done int, _ string) {
-		mu.Lock()
-		reported = append(reported, done)
-		mu.Unlock()
-	})
-	if len(reported) != 2 {
-		t.Fatalf("expected 2 progress callbacks, got %#v", reported)
 	}
-	_ = progressEvents
+	params.SetProgressToken("batch-tok-1")
+	if _, err := session.CallTool(ctx, params); err != nil {
+		t.Fatalf("CallTool(batch_read): %v", err)
+	}
+
+	// Wait briefly for in-memory notification delivery.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(progressEvents)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(progressEvents) == 0 {
+		t.Fatalf("expected at least 1 progress notification for batch_read")
+	}
+	prev := 0.0
+	for _, ev := range progressEvents {
+		if ev.ProgressToken != "batch-tok-1" {
+			t.Fatalf("unexpected progressToken = %#v", ev.ProgressToken)
+		}
+		if ev.Progress <= prev {
+			t.Fatalf("progress must increase monotonically: prev=%v got=%v", prev, ev.Progress)
+		}
+		prev = ev.Progress
+	}
+	if last := progressEvents[len(progressEvents)-1]; last.Progress != 2 || last.Total != 2 {
+		t.Fatalf("expected final progress 2/2, got %v/%v", last.Progress, last.Total)
+	}
 }

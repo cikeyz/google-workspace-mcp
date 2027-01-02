@@ -169,6 +169,9 @@ func toolErrorHint(envelope toolErrorEnvelope) string {
 	case toolErrorSchemaUnavailable:
 		return "Retry after hosted schema discovery completes or use an equivalent local tool."
 	case toolErrorTimeout, toolErrorUnavailable:
+		if strings.Contains(strings.ToLower(envelope.Message), "not configured") {
+			return "Configure Google OAuth credentials and verify with google_auth_status before retrying."
+		}
 		return "Transient backend failure; retry the read or inspect state before re-staging a write."
 	default:
 		return ""

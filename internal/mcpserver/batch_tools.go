@@ -114,15 +114,19 @@ func batchProgressReporter(ctx context.Context, request *mcp.CallToolRequest, to
 	}
 	var mu sync.Mutex
 	var lastSent time.Time
+	lastDone := 0
 	return func(done int, tool string) {
-		now := time.Now()
 		mu.Lock()
+		defer mu.Unlock()
+		if done <= lastDone {
+			return
+		}
+		now := time.Now()
 		if done < total && !lastSent.IsZero() && now.Sub(lastSent) < 250*time.Millisecond {
-			mu.Unlock()
 			return
 		}
 		lastSent = now
-		mu.Unlock()
+		lastDone = done
 		_ = request.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{
 			ProgressToken: token,
 			Progress:      float64(done),

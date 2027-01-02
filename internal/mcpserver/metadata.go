@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	serverWebsiteURL    = "https://github.com/cikeyz/google-workspace-mcp"
-	serverIconEnvVar    = "GOOGLE_WORKSPACE_MCP_ICON_PATH"
-	maxServerIconBytes  = 24576
-	maxCompletionValues = 100
+	serverWebsiteURL        = "https://github.com/cikeyz/google-workspace-mcp"
+	serverIconEnvVar        = "GOOGLE_WORKSPACE_MCP_ICON_PATH"
+	maxServerIconBytes      = 24576
+	maxInlineServerIconSize = 4096
+	maxCompletionValues     = 100
 
 	metaVendorPrefix      = "com.cikeyz.googleworkspace/"
 	metaPrincipalKey      = metaVendorPrefix + "principal"
@@ -70,7 +71,7 @@ func detectServerIconMIME(path string, data []byte) (string, []string, bool) {
 	trimmed := bytes.TrimSpace(data)
 	switch ext {
 	case ".svg":
-		if bytes.HasPrefix(trimmed, []byte("<svg")) || bytes.HasPrefix(trimmed, []byte("<?xml")) {
+		if (bytes.HasPrefix(trimmed, []byte("<svg")) || bytes.HasPrefix(trimmed, []byte("<?xml"))) && bytes.Contains(bytes.ToLower(trimmed), []byte("<svg")) {
 			return "image/svg+xml", []string{"any"}, true
 		}
 		return "", nil, false
@@ -98,10 +99,6 @@ func detectServerIconMIME(path string, data []byte) (string, []string, bool) {
 		return "image/x-icon", []string{"32x32"}, true
 	case "image/webp":
 		return "image/webp", []string{"64x64"}, true
-	case "image/jpeg":
-		return "image/jpeg", []string{"64x64"}, true
-	case "image/gif":
-		return "image/gif", []string{"64x64"}, true
 	default:
 		return "", nil, false
 	}
@@ -109,6 +106,14 @@ func detectServerIconMIME(path string, data []byte) (string, []string, bool) {
 
 func serverIcons(logger *slog.Logger) []mcp.Icon {
 	data, mimeType, sizes := resolveServerIcon(logger)
+	// Protocol 2026-07-28 carries serverInfo in per-response _meta, so keep
+	// inline data-URI icons compact (<= 4 KiB). Larger custom icons (up to
+	// 24 KiB) are still served in full by GET /favicon.ico.
+	if len(data) > maxInlineServerIconSize {
+		data = []byte(defaultServerIconSVG)
+		mimeType = "image/svg+xml"
+		sizes = []string{"any"}
+	}
 	return []mcp.Icon{{
 		Source:   "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data),
 		MIMEType: mimeType,

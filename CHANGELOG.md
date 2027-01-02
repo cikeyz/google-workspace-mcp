@@ -3,16 +3,17 @@
 ## Unreleased
 
 - Added full MCP server identity metadata (`Title`, `Description`, `WebsiteURL`,
-  and `Icons` data URI), an unauthenticated loopback-guarded `GET /favicon.ico`
-  endpoint with optional `GOOGLE_WORKSPACE_MCP_ICON_PATH` override (`<= 24 KiB`
-  PNG/SVG/ICO/WebP), read-only `google-workspace://server/info` and
-  `google-workspace://auth/status` resources, `resource_link` cards on
-  `google_drive_get`, prompt `completion/complete` autocomplete with argument
-  titles and icons, actionable recovery hints on tool errors, vendor-namespaced
-  `_meta` keys (`com.cikeyz.googleworkspace/*`) with bare fallbacks, accurate
-  tool `DestructiveHint`/`OpenWorldHint` annotations, batch read progress
-  reporting, and non-deprecated `CrossOriginProtection` + loopback `Host`
-  wrapping on the daemon MCP route.
+  and compact `<= 4 KiB` inline `Icons` data URI), an unauthenticated
+  loopback-guarded `GET /favicon.ico` endpoint with optional
+  `GOOGLE_WORKSPACE_MCP_ICON_PATH` override (`<= 24 KiB` PNG/SVG/ICO/WebP),
+  read-only `google-workspace://server/info` and `google-workspace://auth/status`
+  resources, `resource_link` cards on `google_drive_get`, prompt
+  `completion/complete` autocomplete with argument titles and icons, actionable
+  recovery hints on tool errors, vendor-namespaced `_meta` keys
+  (`com.cikeyz.googleworkspace/*`) with bare fallbacks, accurate tool
+  `DestructiveHint`/`OpenWorldHint` annotations, monotonic batch read progress
+  reporting on direct stdio sessions, and non-deprecated
+  `CrossOriginProtection` + loopback `Host` wrapping on the daemon MCP route.
 
 ## v3.2.0 (2027-01-02) - Remote file transfer, native Go tunnel, and hardening
 

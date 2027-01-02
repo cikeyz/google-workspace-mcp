@@ -58,6 +58,9 @@ func hostedCapabilityAnnotations(title string, capability registry.UniqueHostedC
 	destructive := true
 	idempotent := false
 	for _, additiveToken := range []string{"_create_", "_add_", "_mark_read", "_mark_unread", "_untrash_", "_unmark_"} {
+		if name == "google_gmail_create_filter" {
+			break
+		}
 		if strings.Contains(name, additiveToken) {
 			destructive = false
 			break
