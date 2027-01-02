@@ -447,7 +447,6 @@ func (s *UploadStore) purgeExpiredUnboundLocked() {
 		}
 		meta, err := s.readMetaLocked(id)
 		if err != nil {
-			s.deleteLocked(id)
 			continue
 		}
 		if meta.OperationID == "" && !now.Before(meta.ExpiresAt) {
