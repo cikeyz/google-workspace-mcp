@@ -856,7 +856,7 @@
         "read_only": true,
         "destructive": false,
         "idempotent": true,
-        "open_world": false
+        "open_world": true
       },
       "staged_write": {
         "mode": "local_control",

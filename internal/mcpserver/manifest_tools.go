@@ -22,7 +22,7 @@ func addManifestTools(server *Server, dispatcher *services.Dispatcher) error {
 		return err
 	}
 	for _, descriptor := range manifest.LegacyTools {
-		if descriptor.Name == "google_write_list_staged" || descriptor.Name == "google_write_cancel" || descriptor.Name == "google_write_commit" {
+		if descriptor.Name == "google_write_list_staged" || descriptor.Name == "google_write_cancel" || descriptor.Name == "google_write_commit" || descriptor.Name == "google_write_approve" {
 			continue
 		}
 		if !toolAllowedByProfile(server.Exposure, descriptor.Name) {
@@ -97,18 +97,7 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema, outputSchema m
 			return toolErrorFor(name, fmt.Errorf("%s: invalid arguments: %w", name, err)), nil
 		}
 		if name == "google_auth_status" {
-			authenticated := dispatcher != nil && dispatcher.API != nil
-			status := map[string]any{"authenticated": authenticated, "backend": "google_rest"}
-			if server != nil && server.AuthError != "" {
-				status["authenticated"] = false
-				status["error"] = server.AuthError
-			}
-			if server != nil && server.AuthCheck != nil {
-				if err := server.AuthCheck(ctx); err != nil {
-					status["authenticated"] = false
-					status["error"] = err.Error()
-				}
-			}
+			status := authStatusMap(ctx, server, dispatcher)
 			server.Staged.AuditToolCall(name, "auth", "called", true)
 			return toolResultWithSchema(name, outputSchema, status), nil
 		}
@@ -138,7 +127,13 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema, outputSchema m
 			attachDownloadTicket(server, requestOwner(request), value)
 		}
 		server.Staged.AuditToolCall(name, executionBackend(value), "called", true)
-		return toolResultWithSchema(name, outputSchema, value), nil
+		toolRes := toolResultWithSchema(name, outputSchema, value)
+		if name == "google_drive_get" && toolRes != nil && !toolRes.IsError {
+			if link := driveResourceLink(value); link != nil {
+				toolRes.Content = append(toolRes.Content, link)
+			}
+		}
+		return toolRes, nil
 	}
 }
 
@@ -266,7 +261,10 @@ func requestMetadataString(request *mcp.CallToolRequest, key string) string {
 }
 
 func mutationIdempotencyKey(request *mcp.CallToolRequest, arguments map[string]any) (string, error) {
-	metadataKey := requestMetadataString(request, "idempotency_key")
+	metadataKey := requestMetadataString(request, metaIdempotencyKey)
+	if metadataKey == "" {
+		metadataKey = requestMetadataString(request, "idempotency_key")
+	}
 	argumentKey := ""
 	if raw, exists := arguments["idempotency_key"]; exists {
 		value, ok := raw.(string)
@@ -296,6 +294,9 @@ func requestOwner(request *mcp.CallToolRequest) string {
 		if principal := strings.TrimSpace(extra.TokenInfo.UserID); principal != "" {
 			return principal
 		}
+	}
+	if principal := requestMetadataString(request, metaPrincipalKey); principal != "" {
+		return principal
 	}
 	if principal := requestMetadataString(request, "principal"); principal != "" {
 		return principal
@@ -335,7 +336,7 @@ func executionBackendFromError(err error) string {
 
 func recoverToolPanic(name string, result **mcp.CallToolResult, err *error) {
 	if recovered := recover(); recovered != nil {
-		*result = toolError(fmt.Errorf("tool %q recovered panic: %v", name, recovered))
+		*result = toolErrorFor(name, fmt.Errorf("tool %q recovered panic: %v; server-side defect, do not retry blindly", name, recovered))
 		*err = nil
 	}
 }

@@ -69,11 +69,21 @@ func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.
 		manager = staging.New(staging.DefaultTTL, staging.DefaultCapacity)
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	icons := serverIcons(logger)
 	mcpServer := mcp.NewServer(
-		&mcp.Implementation{Name: "google-workspace", Version: Version},
+		&mcp.Implementation{
+			Name:        "google-workspace",
+			Title:       "Google Workspace",
+			Description: "Google Workspace MCP server across Gmail, Drive, Docs, Sheets, Slides, Calendar, Chat, Meet, Forms, Contacts, and Tasks. Reads run immediately; mutations stage for review and commit.",
+			Version:     Version,
+			WebsiteURL:  serverWebsiteURL,
+			Icons:       icons,
+		},
 		&mcp.ServerOptions{
-			Instructions: "Google Workspace staged writes. Reads may run immediately. Mutations are staged for review and commit.",
-			Logger:       logger,
+			Instructions:      "Google Workspace MCP server covering Gmail, Drive, Docs, Sheets, Slides, Calendar, Chat, Meet, Forms, Contacts, and Tasks. Reads run immediately (use google_workspace_batch_read for parallel reads). Mutations never apply directly: stage first, review with google_write_list_staged, approve with google_write_approve if required, then apply with google_write_commit or discard with google_write_cancel.",
+			Logger:            logger,
+			PageSize:          500,
+			CompletionHandler: completionHandler,
 		},
 	)
 	server := &Server{MCP: mcpServer, Staged: manager, Dispatcher: dispatcher, Exposure: CurrentExposureProfile()}
@@ -137,7 +147,8 @@ func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.
 		server.AuthError = authErr.Error()
 	}
 	addStagingTools(server)
-	addPrompts(mcpServer)
+	addPrompts(mcpServer, icons)
+	addResources(server, icons)
 	if err := addManifestTools(server, dispatcher); err != nil {
 		logger.Error("registering compatibility manifest", "error", err)
 		server.InitError = fmt.Errorf("register compatibility manifest: %w", err)
@@ -191,7 +202,7 @@ func addStagingTools(server *Server) {
 		Name:        "google_write_list_staged",
 		Title:       "List Staged Writes",
 		Description: "List staged Google Workspace writes belonging to this MCP caller in review order. Unbound stateless callers receive an empty list to avoid exposing another caller's pending mutations.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPointer(false)},
+		Annotations: &mcp.ToolAnnotations{Title: "List Staged Writes", ReadOnlyHint: true, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
 		OutputSchema: resultEnvelopeSchema(map[string]any{
 			"type":  "array",
 			"items": map[string]any{"type": "object"},
@@ -209,7 +220,7 @@ func addStagingTools(server *Server) {
 		Name:         "google_write_cancel",
 		Title:        "Cancel Staged Write",
 		Description:  "Discard a staged Google Workspace write without applying anything.",
-		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
+		Annotations:  &mcp.ToolAnnotations{Title: "Cancel Staged Write", ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(true), OpenWorldHint: boolPointer(false)},
 		OutputSchema: map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
 	}, func(_ context.Context, request *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CancelEnvelope, error) {
 		result, err := server.Staged.CancelAs(input.OperationID, requestOwner(request))
@@ -221,7 +232,7 @@ func addStagingTools(server *Server) {
 		Name:         "google_write_commit",
 		Title:        "Commit Staged Write",
 		Description:  "Apply one staged Google Workspace write. Unsupported operations return an explicit structured result.",
-		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false, DestructiveHint: boolPointer(true), OpenWorldHint: boolPointer(true)},
+		Annotations:  &mcp.ToolAnnotations{Title: "Commit Staged Write", ReadOnlyHint: false, IdempotentHint: false, DestructiveHint: boolPointer(true), OpenWorldHint: boolPointer(true)},
 		OutputSchema: map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
 	}, func(ctx context.Context, request *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.CommitEnvelope, error) {
 		result, err := server.Staged.CommitAs(ctx, input.OperationID, requestOwner(request))
@@ -239,7 +250,7 @@ func addStagingTools(server *Server) {
 		Name:         "google_write_approve",
 		Title:        "Approve Staged Write",
 		Description:  "Grant approval to a staged write when the configured policy requires it.",
-		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
+		Annotations:  &mcp.ToolAnnotations{Title: "Approve Staged Write", ReadOnlyHint: false, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(false)},
 		OutputSchema: map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
 	}, func(_ context.Context, request *mcp.CallToolRequest, input operationIDInput) (*mcp.CallToolResult, staging.StageEnvelope, error) {
 		result, err := server.Staged.Approve(input.OperationID, requestOwner(request))
@@ -251,54 +262,67 @@ func addStagingTools(server *Server) {
 	})
 }
 
-func addPrompts(server *mcp.Server) {
+func addPrompts(server *mcp.Server, icons []mcp.Icon) {
+	triageDesc := "Rank unread mail and propose next actions."
 	server.AddPrompt(&mcp.Prompt{
 		Name:        "triage_inbox",
 		Title:       "Triage inbox",
-		Description: "Rank unread mail and propose next actions.",
+		Description: triageDesc,
+		Icons:       icons,
 		Arguments: []*mcp.PromptArgument{
-			{Name: "time_window", Description: "A Gmail newer_than window such as 7d.", Required: true},
-			{Name: "max_items", Description: "Maximum candidate messages.", Required: false},
+			{Name: "time_window", Title: "Time window", Description: "A Gmail newer_than window such as 7d.", Required: true},
+			{Name: "max_items", Title: "Max items", Description: "Maximum candidate messages.", Required: false},
 		},
-	}, promptText(triageInboxPrompt))
+	}, promptTextWithDescription(triageDesc, triageInboxPrompt))
 
+	briefDesc := "Build a brief for one meeting."
 	server.AddPrompt(&mcp.Prompt{
 		Name:        "prep_meeting_brief",
 		Title:       "Prep meeting brief",
-		Description: "Build a brief for one meeting.",
+		Description: briefDesc,
+		Icons:       icons,
 		Arguments: []*mcp.PromptArgument{
-			{Name: "event_id", Description: "A calendar event ID.", Required: false},
-			{Name: "query", Description: "A calendar search query when event_id is empty.", Required: false},
+			{Name: "event_id", Title: "Event ID", Description: "A calendar event ID.", Required: false},
+			{Name: "query", Title: "Search query", Description: "A calendar search query when event_id is empty.", Required: false},
 		},
-	}, promptText(prepMeetingBriefPrompt))
+	}, promptTextWithDescription(briefDesc, prepMeetingBriefPrompt))
 
+	summarizeDesc := "Summarize a Gmail thread."
 	server.AddPrompt(&mcp.Prompt{
 		Name:        "summarize_thread",
 		Title:       "Summarize thread",
-		Description: "Summarize a Gmail thread.",
+		Description: summarizeDesc,
+		Icons:       icons,
 		Arguments: []*mcp.PromptArgument{
-			{Name: "thread_id", Description: "The Gmail thread ID.", Required: true},
-			{Name: "detail", Description: "short or full.", Required: false},
+			{Name: "thread_id", Title: "Thread ID", Description: "The Gmail thread ID.", Required: true},
+			{Name: "detail", Title: "Detail level", Description: "short or full.", Required: false},
 		},
-	}, promptText(summarizeThreadPrompt))
+	}, promptTextWithDescription(summarizeDesc, summarizeThreadPrompt))
 
+	findDesc := "Search Workspace surfaces and merge results."
 	server.AddPrompt(&mcp.Prompt{
 		Name:        "find_anything",
 		Title:       "Find anything",
-		Description: "Search Workspace surfaces and merge results.",
+		Description: findDesc,
+		Icons:       icons,
 		Arguments: []*mcp.PromptArgument{
-			{Name: "query", Description: "The topic to find.", Required: true},
-			{Name: "surfaces", Description: "Workspace surfaces or all.", Required: false},
+			{Name: "query", Title: "Search query", Description: "The topic to find.", Required: true},
+			{Name: "surfaces", Title: "Workspace surfaces", Description: "Workspace surfaces or all.", Required: false},
 		},
-	}, promptText(findAnythingPrompt))
+	}, promptTextWithDescription(findDesc, findAnythingPrompt))
 }
 
 func promptText(build func(map[string]string) string) mcp.PromptHandler {
+	return promptTextWithDescription("", build)
+}
+
+func promptTextWithDescription(description string, build func(map[string]string) string) mcp.PromptHandler {
 	return func(_ context.Context, request *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
 		if request == nil || request.Params == nil {
 			return nil, errors.New("prompt request is required")
 		}
 		return &mcp.GetPromptResult{
+			Description: description,
 			Messages: []*mcp.PromptMessage{{
 				Role:    "user",
 				Content: &mcp.TextContent{Text: build(request.Params.Arguments)},

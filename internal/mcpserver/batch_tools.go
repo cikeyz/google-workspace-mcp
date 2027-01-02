@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/registry"
 	"github.com/cikeyz/google-workspace-mcp/internal/services"
@@ -56,7 +58,7 @@ func addBatchTool(server *Server) {
 		Name:        "google_workspace_batch_read",
 		Title:       "Batch Workspace Reads",
 		Description: "Run up to 32 independent read-only Workspace tool calls with bounded parallelism. Each item reports its own result or actionable error. Mutations are rejected and should use the normal staged-write flow.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolPointer(true)},
+		Annotations: &mcp.ToolAnnotations{Title: "Batch Workspace Reads", ReadOnlyHint: true, IdempotentHint: true, DestructiveHint: boolPointer(false), OpenWorldHint: boolPointer(true)},
 		OutputSchema: map[string]any{
 			"$schema": "https://json-schema.org/draft/2020-12/schema",
 			"type":    "object",
@@ -66,10 +68,12 @@ func addBatchTool(server *Server) {
 				"failed":       map[string]any{"type": "integer"},
 				"max_parallel": map[string]any{"type": "integer"},
 				"requested":    map[string]any{"type": "integer"},
+				"truncated":    map[string]any{"type": "boolean"},
 			},
-			"required": []string{"items", "completed", "failed", "max_parallel", "requested"},
+			"required":             []string{"items", "completed", "failed", "max_parallel", "requested"},
+			"additionalProperties": false,
 		},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input workspaceBatchInput) (*mcp.CallToolResult, workspaceBatchOutput, error) {
+	}, func(ctx context.Context, request *mcp.CallToolRequest, input workspaceBatchInput) (*mcp.CallToolResult, workspaceBatchOutput, error) {
 		ctx, cancel := boundedToolContext(ctx)
 		defer cancel()
 		maxCalls, profileMaxParallel := batchLimits()
@@ -94,13 +98,49 @@ func addBatchTool(server *Server) {
 				MaxParallel: profileMaxParallel,
 			}, nil
 		}
-		output := executeReadBatch(ctx, server, input)
+		output := executeReadBatchWithProgress(ctx, server, input, batchProgressReporter(ctx, request, len(input.Calls)))
 		server.Staged.AuditToolCall("google_workspace_batch_read", "batch", "completed", output.Failed == 0)
 		return nil, output, nil
 	})
 }
 
+func batchProgressReporter(ctx context.Context, request *mcp.CallToolRequest, total int) func(done int, tool string) {
+	if request == nil || request.Params == nil || request.Session == nil || total <= 0 {
+		return nil
+	}
+	token := request.Params.GetProgressToken()
+	if token == nil {
+		return nil
+	}
+	var mu sync.Mutex
+	var lastSent time.Time
+	lastDone := 0
+	return func(done int, tool string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if done <= lastDone {
+			return
+		}
+		now := time.Now()
+		if done < total && !lastSent.IsZero() && now.Sub(lastSent) < 250*time.Millisecond {
+			return
+		}
+		lastSent = now
+		lastDone = done
+		_ = request.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{
+			ProgressToken: token,
+			Progress:      float64(done),
+			Total:         float64(total),
+			Message:       fmt.Sprintf("Completed %d/%d (%s)", done, total, tool),
+		})
+	}
+}
+
 func executeReadBatch(ctx context.Context, server *Server, input workspaceBatchInput) workspaceBatchOutput {
+	return executeReadBatchWithProgress(ctx, server, input, nil)
+}
+
+func executeReadBatchWithProgress(ctx context.Context, server *Server, input workspaceBatchInput, onProgress func(done int, tool string)) workspaceBatchOutput {
 	maxCalls, profileMaxParallel := batchLimits()
 	maxParallel := input.MaxParallel
 	if maxParallel <= 0 || maxParallel > profileMaxParallel {
@@ -132,11 +172,17 @@ func executeReadBatch(ctx context.Context, server *Server, input workspaceBatchI
 	}
 	sem := make(chan struct{}, maxParallel)
 	var wg sync.WaitGroup
+	var finished atomic.Int32
 	for index, call := range input.Calls {
 		index, call := index, call
 		wg.Add(1)
 		go func() {
-			defer wg.Done()
+			defer func() {
+				if onProgress != nil {
+					onProgress(int(finished.Add(1)), call.Tool)
+				}
+				wg.Done()
+			}()
 			item := workspaceBatchItem{ID: call.ID, Tool: call.Tool}
 			if call.ID == "" {
 				item.Error = errorEnvelope("", fmt.Errorf("id is required"))
