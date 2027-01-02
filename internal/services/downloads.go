@@ -25,11 +25,60 @@ import (
 
 var unsafeDownloadName = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
 var reservedDownloadName = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$`)
+var cleanDownloadID = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
 const defaultDownloadMaxBytes int64 = 512 << 20
 const maxDownloadLimit int64 = 1<<63 - 2
 
-func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (any, error) {
+// DownloadStreamMeta describes a validated Workspace download stream before
+// bytes are written to disk or forwarded to a remote bridge.
+type DownloadStreamMeta struct {
+	Tool              string `json:"tool"`
+	FileID            string `json:"file_id,omitempty"`
+	RevisionID        string `json:"revision_id,omitempty"`
+	Name              string `json:"name"`
+	SuggestedFilename string `json:"suggested_filename"`
+	MIMEType          string `json:"mimeType"`
+	ExportMIMEType    string `json:"export_mimeType,omitempty"`
+	Size              int64  `json:"size"`
+	ContentLength     int64  `json:"content_length"`
+	ContentRange      string `json:"content_range,omitempty"`
+	StatusCode        int    `json:"status_code"`
+	Exported          bool   `json:"exported,omitempty"`
+	KeepForever       bool   `json:"keepForever,omitempty"`
+	ExpectedSHA256    string `json:"expected_sha256,omitempty"`
+	ExpectedMD5       string `json:"expected_md5,omitempty"`
+	SupportsRange     bool   `json:"supports_range,omitempty"`
+	MaxBytes          int64  `json:"max_bytes"`
+}
+
+// DownloadStream holds a validated media response stream. The caller owns Body
+// and must close it.
+type DownloadStream struct {
+	Meta DownloadStreamMeta
+	Body io.ReadCloser
+}
+
+// OpenDownloadStream validates permissions, export rules, and size limits for
+// any of the three Workspace download tools and returns a live byte stream
+// without writing to local disk.
+func (d *Dispatcher) OpenDownloadStream(ctx context.Context, tool string, args map[string]any, rangeHeader string) (*DownloadStream, error) {
+	if d == nil || d.API == nil {
+		return nil, ErrUnavailable
+	}
+	switch tool {
+	case "google_drive_download":
+		return d.openDriveDownloadStream(ctx, args, rangeHeader)
+	case "google_drive_revision_download":
+		return d.openDriveRevisionDownloadStream(ctx, args, rangeHeader)
+	case "google_gmail_attachment_download":
+		return d.openGmailAttachmentStream(ctx, args)
+	default:
+		return nil, fmt.Errorf("unsupported download tool %q", tool)
+	}
+}
+
+func (d *Dispatcher) openDriveDownloadStream(ctx context.Context, args map[string]any, rangeHeader string) (*DownloadStream, error) {
 	id, err := escapedID(args, "file_id")
 	if err != nil {
 		return nil, err
@@ -47,8 +96,12 @@ func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (an
 		}
 	}
 	maxBytes := configuredDownloadMaxBytes()
-	if size, ok := downloadSize(meta["size"]); ok && size > maxBytes {
-		return nil, fmt.Errorf("Drive file exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	knownSize := int64(-1)
+	if size, ok := downloadSize(meta["size"]); ok {
+		knownSize = size
+		if size > maxBytes {
+			return nil, fmt.Errorf("Drive file exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+		}
 	}
 	fileID := stringArg(meta, "id", stringArg(args, "file_id", ""))
 	name := stringArg(meta, "name", fileID)
@@ -56,8 +109,9 @@ func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (an
 	query := url.Values{}
 	endpoint := "/drive/v3/files/" + id
 	exported := false
+	exportMime := ""
 	if strings.HasPrefix(mimeType, "application/vnd.google-apps") {
-		exportMime := stringArg(args, "export_mime", "")
+		exportMime = stringArg(args, "export_mime", "")
 		if exportMime == "" {
 			exportMime = defaultExportMime(mimeType)
 		}
@@ -71,27 +125,60 @@ func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (an
 		query.Set("mimeType", exportMime)
 		exported = true
 	}
-	response, err := d.API.DoStream(ctx, http.MethodGet, endpoint, func() url.Values {
-		query.Set("alt", "media")
-		return query
-	}())
+	var reqHeaders http.Header
+	if !exported && strings.TrimSpace(rangeHeader) != "" {
+		reqHeaders = http.Header{"Range": {strings.TrimSpace(rangeHeader)}}
+	}
+	query.Set("alt", "media")
+	response, err := d.API.DoStreamWithHeaders(ctx, http.MethodGet, endpoint, query, reqHeaders)
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
 	if response.ContentLength > maxBytes {
+		_ = response.Body.Close()
 		return nil, fmt.Errorf("download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
 	}
+	baseName := safeDownloadName(name, fileID)
+	if exported {
+		baseName += "." + exportExtension(exportMime)
+	}
+	expectedSHA := ""
+	if !exported {
+		expectedSHA = stringArg(meta, "sha256Checksum", "")
+	}
+	return &DownloadStream{
+		Meta: DownloadStreamMeta{
+			Tool:              "google_drive_download",
+			FileID:            fileID,
+			Name:              name,
+			SuggestedFilename: baseName,
+			MIMEType:          mimeType,
+			ExportMIMEType:    exportMime,
+			Size:              knownSize,
+			ContentLength:     response.ContentLength,
+			ContentRange:      response.Header.Get("Content-Range"),
+			StatusCode:        response.StatusCode,
+			Exported:          exported,
+			ExpectedSHA256:    expectedSHA,
+			SupportsRange:     !exported,
+			MaxBytes:          maxBytes,
+		},
+		Body: response.Body,
+	}, nil
+}
+
+func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (any, error) {
+	stream, err := d.openDriveDownloadStream(ctx, args, "")
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Body.Close()
 	directory, err := downloadDirectory()
 	if err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, fmt.Errorf("create download directory: %w", err)
-	}
-	baseName := safeDownloadName(name, fileID)
-	if exported {
-		baseName += "." + exportExtension(query.Get("mimeType"))
 	}
 	temp, err := os.CreateTemp(directory, ".google-workspace-download-*.part")
 	if err != nil {
@@ -102,37 +189,38 @@ func (d *Dispatcher) driveDownload(ctx context.Context, args map[string]any) (an
 		_ = os.Remove(tempName)
 	}()
 	digest := sha256.New()
-	size, err := io.Copy(io.MultiWriter(temp, digest), io.LimitReader(response.Body, maxBytes+1))
+	size, err := io.Copy(io.MultiWriter(temp, digest), io.LimitReader(stream.Body, stream.Meta.MaxBytes+1))
 	if closeErr := temp.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return nil, fmt.Errorf("write downloaded file: %w", err)
 	}
-	if size > maxBytes {
-		return nil, fmt.Errorf("download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	if size > stream.Meta.MaxBytes {
+		return nil, fmt.Errorf("download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", stream.Meta.MaxBytes)
 	}
 	sha := hex.EncodeToString(digest.Sum(nil))
-	if !exported {
-		if remote := stringArg(meta, "sha256Checksum", ""); remote != "" && !strings.EqualFold(remote, sha) {
-			return nil, errors.New("downloaded bytes do not match Drive's SHA-256 checksum")
-		}
+	if !stream.Meta.Exported && stream.Meta.ExpectedSHA256 != "" && !strings.EqualFold(stream.Meta.ExpectedSHA256, sha) {
+		return nil, errors.New("downloaded bytes do not match Drive's SHA-256 checksum")
 	}
-	out, err := publishDownload(tempName, filepath.Join(directory, baseName))
+	out, err := publishDownload(tempName, filepath.Join(directory, stream.Meta.SuggestedFilename))
 	if err != nil {
 		return nil, err
 	}
-	result := map[string]any{"path": out, "name": name, "mimeType": mimeType, "size": size, "exported": exported}
-	if exported {
+	result := map[string]any{"path": out, "name": stream.Meta.Name, "mimeType": stream.Meta.MIMEType, "size": size, "exported": stream.Meta.Exported}
+	if stream.Meta.Exported {
 		result["sha256_verified"] = nil
+		if stream.Meta.ExportMIMEType != "" {
+			result["export_mime"] = stream.Meta.ExportMIMEType
+		}
 	} else {
 		result["sha256"] = sha
-		result["sha256_verified"] = stringArg(meta, "sha256Checksum", "") != ""
+		result["sha256_verified"] = stream.Meta.ExpectedSHA256 != ""
 	}
 	return result, nil
 }
 
-func (d *Dispatcher) driveRevisionDownload(ctx context.Context, args map[string]any) (any, error) {
+func (d *Dispatcher) openDriveRevisionDownloadStream(ctx context.Context, args map[string]any, rangeHeader string) (*DownloadStream, error) {
 	fileID, err := requiredID(args, "file_id")
 	if err != nil {
 		return nil, err
@@ -168,17 +256,54 @@ func (d *Dispatcher) driveRevisionDownload(ctx context.Context, args map[string]
 	if !boolArg(revision, "keepForever", false) {
 		return nil, errors.New("historical binary revision must be marked Keep Forever first")
 	}
-	if size, ok := downloadSize(revision["size"]); ok && size > maxBytes {
-		return nil, fmt.Errorf("Drive revision exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	knownSize := int64(-1)
+	if size, ok := downloadSize(revision["size"]); ok {
+		knownSize = size
+		if size > maxBytes {
+			return nil, fmt.Errorf("Drive revision exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+		}
 	}
-	response, err := d.API.DoStream(ctx, http.MethodGet, "/drive/v3/files/"+url.PathEscape(fileID)+"/revisions/"+url.PathEscape(revisionID), url.Values{"supportsAllDrives": {"true"}, "alt": {"media"}})
+	var reqHeaders http.Header
+	if strings.TrimSpace(rangeHeader) != "" {
+		reqHeaders = http.Header{"Range": {strings.TrimSpace(rangeHeader)}}
+	}
+	response, err := d.API.DoStreamWithHeaders(ctx, http.MethodGet, "/drive/v3/files/"+url.PathEscape(fileID)+"/revisions/"+url.PathEscape(revisionID), url.Values{"supportsAllDrives": {"true"}, "alt": {"media"}}, reqHeaders)
 	if err != nil {
 		return nil, err
 	}
-	defer response.Body.Close()
 	if response.ContentLength > maxBytes {
+		_ = response.Body.Close()
 		return nil, fmt.Errorf("revision download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
 	}
+	name := stringArg(revision, "originalFilename", stringArg(fileMeta, "name", fileID))
+	baseName := safeDownloadName(name, fileID+"-rev-"+revisionID)
+	return &DownloadStream{
+		Meta: DownloadStreamMeta{
+			Tool:              "google_drive_revision_download",
+			FileID:            fileID,
+			RevisionID:        revisionID,
+			Name:              name,
+			SuggestedFilename: baseName,
+			MIMEType:          stringArg(revision, "mimeType", mimeType),
+			Size:              knownSize,
+			ContentLength:     response.ContentLength,
+			ContentRange:      response.Header.Get("Content-Range"),
+			StatusCode:        response.StatusCode,
+			KeepForever:       true,
+			ExpectedMD5:       stringArg(revision, "md5Checksum", ""),
+			SupportsRange:     true,
+			MaxBytes:          maxBytes,
+		},
+		Body: response.Body,
+	}, nil
+}
+
+func (d *Dispatcher) driveRevisionDownload(ctx context.Context, args map[string]any) (any, error) {
+	stream, err := d.openDriveRevisionDownloadStream(ctx, args, "")
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Body.Close()
 	directory, err := downloadDirectory()
 	if err != nil {
 		return nil, err
@@ -186,8 +311,6 @@ func (d *Dispatcher) driveRevisionDownload(ctx context.Context, args map[string]
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, fmt.Errorf("create download directory: %w", err)
 	}
-	name := stringArg(revision, "originalFilename", stringArg(fileMeta, "name", fileID))
-	baseName := safeDownloadName(name, fileID+"-rev-"+revisionID)
 	temp, err := os.CreateTemp(directory, ".google-workspace-download-*.part")
 	if err != nil {
 		return nil, err
@@ -196,27 +319,27 @@ func (d *Dispatcher) driveRevisionDownload(ctx context.Context, args map[string]
 	defer func() { _ = os.Remove(tempName) }()
 	// Drive exposes MD5 for binary revisions, so hash while publishing.
 	md5Hash := md5.New()
-	size, err := io.Copy(io.MultiWriter(temp, md5Hash), io.LimitReader(response.Body, maxBytes+1))
+	size, err := io.Copy(io.MultiWriter(temp, md5Hash), io.LimitReader(stream.Body, stream.Meta.MaxBytes+1))
 	if closeErr := temp.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return nil, fmt.Errorf("write revision download: %w", err)
 	}
-	if size > maxBytes {
-		return nil, fmt.Errorf("revision download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	if size > stream.Meta.MaxBytes {
+		return nil, fmt.Errorf("revision download exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", stream.Meta.MaxBytes)
 	}
-	if remote := stringArg(revision, "md5Checksum", ""); remote != "" && !strings.EqualFold(remote, hex.EncodeToString(md5Hash.Sum(nil))) {
+	if stream.Meta.ExpectedMD5 != "" && !strings.EqualFold(stream.Meta.ExpectedMD5, hex.EncodeToString(md5Hash.Sum(nil))) {
 		return nil, errors.New("downloaded revision does not match the revision MD5 checksum")
 	}
-	out, err := publishDownload(tempName, filepath.Join(directory, baseName))
+	out, err := publishDownload(tempName, filepath.Join(directory, stream.Meta.SuggestedFilename))
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"file_id": fileID, "revision_id": revisionID, "path": out, "name": name, "mimeType": stringArg(revision, "mimeType", mimeType), "size": size, "keepForever": true, "md5_verified": stringArg(revision, "md5Checksum", "") != ""}, nil
+	return map[string]any{"file_id": stream.Meta.FileID, "revision_id": stream.Meta.RevisionID, "path": out, "name": stream.Meta.Name, "mimeType": stream.Meta.MIMEType, "size": size, "keepForever": true, "md5_verified": stream.Meta.ExpectedMD5 != ""}, nil
 }
 
-func (d *Dispatcher) gmailAttachmentDownload(ctx context.Context, args map[string]any) (any, error) {
+func (d *Dispatcher) openGmailAttachmentStream(ctx context.Context, args map[string]any) (*DownloadStream, error) {
 	messageID, err := requiredID(args, "message_id")
 	if err != nil {
 		return nil, err
@@ -229,18 +352,49 @@ func (d *Dispatcher) gmailAttachmentDownload(ctx context.Context, args map[strin
 	if err != nil {
 		return nil, err
 	}
-	encoded := stringArg(attachment, "data", "")
-	data, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		data, err = base64.URLEncoding.DecodeString(encoded)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("decode Gmail attachment: %w", err)
-	}
+	encoded := strings.TrimSpace(stringArg(attachment, "data", ""))
 	maxBytes := configuredDownloadMaxBytes()
-	if int64(len(data)) > maxBytes {
+	if declaredSize, ok := downloadSize(attachment["size"]); ok && declaredSize > maxBytes {
 		return nil, fmt.Errorf("attachment exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
 	}
+	decoder, estimatedSize := newGmailBase64Decoder(encoded)
+	if estimatedSize > maxBytes {
+		return nil, fmt.Errorf("attachment exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
+	name := safeLeafName(stringArg(args, "filename", attachmentID))
+	return &DownloadStream{
+		Meta: DownloadStreamMeta{
+			Tool:              "google_gmail_attachment_download",
+			Name:              name,
+			SuggestedFilename: name,
+			MIMEType:          stringArg(attachment, "mimeType", ""),
+			Size:              estimatedSize,
+			ContentLength:     -1,
+			StatusCode:        http.StatusOK,
+			SupportsRange:     false,
+			MaxBytes:          maxBytes,
+		},
+		Body: io.NopCloser(decoder),
+	}, nil
+}
+
+// newGmailBase64Decoder streams base64 decoding without allocating a full
+// second decoded byte slice in memory.
+func newGmailBase64Decoder(encoded string) (io.Reader, int64) {
+	trimmed := strings.TrimRight(encoded, "=")
+	enc := base64.RawURLEncoding
+	if strings.ContainsAny(trimmed, "+/") {
+		enc = base64.RawStdEncoding
+	}
+	return base64.NewDecoder(enc, strings.NewReader(trimmed)), int64(enc.DecodedLen(len(trimmed)))
+}
+
+func (d *Dispatcher) gmailAttachmentDownload(ctx context.Context, args map[string]any) (any, error) {
+	stream, err := d.openGmailAttachmentStream(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Body.Close()
 	directory, err := downloadDirectory()
 	if err != nil {
 		return nil, err
@@ -248,12 +402,29 @@ func (d *Dispatcher) gmailAttachmentDownload(ctx context.Context, args map[strin
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, fmt.Errorf("create download directory: %w", err)
 	}
-	name := safeLeafName(stringArg(args, "filename", attachmentID))
-	out, err := publishBytes(data, filepath.Join(directory, name))
+	temp, err := os.CreateTemp(directory, ".google-workspace-download-*.part")
+	if err != nil {
+		return nil, fmt.Errorf("create attachment temporary file: %w", err)
+	}
+	tempName := temp.Name()
+	defer func() {
+		_ = os.Remove(tempName)
+	}()
+	size, err := io.Copy(temp, io.LimitReader(stream.Body, stream.Meta.MaxBytes+1))
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("decode Gmail attachment: %w", err)
+	}
+	if size > stream.Meta.MaxBytes {
+		return nil, fmt.Errorf("attachment exceeds GOOGLE_DOWNLOAD_MAX_BYTES (%d bytes)", stream.Meta.MaxBytes)
+	}
+	out, err := publishDownload(tempName, filepath.Join(directory, stream.Meta.SuggestedFilename))
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"path": out, "name": filepath.Base(out), "mimeType": stringArg(attachment, "mimeType", ""), "size": len(data)}, nil
+	return map[string]any{"path": out, "name": filepath.Base(out), "mimeType": stream.Meta.MIMEType, "size": size}, nil
 }
 
 func (d *Dispatcher) calendarSuggestTime(ctx context.Context, args map[string]any) (any, error) {
@@ -285,9 +456,20 @@ func (d *Dispatcher) calendarSuggestTime(ctx context.Context, args map[string]an
 	if !ok {
 		return nil, errors.New("calendar freebusy response is not an object")
 	}
+	if groups, ok := freebusyMap["groups"].(map[string]any); ok {
+		for groupID, value := range groups {
+			group, _ := value.(map[string]any)
+			if groupErrs, ok := group["errors"].([]any); ok && len(groupErrs) > 0 {
+				return nil, fmt.Errorf("calendar freebusy returned group errors for %q; cannot suggest free times safely", groupID)
+			}
+		}
+	}
 	if calendars, ok := freebusyMap["calendars"].(map[string]any); ok {
-		for _, value := range calendars {
+		for calID, value := range calendars {
 			calendar, _ := value.(map[string]any)
+			if calErrs, ok := calendar["errors"].([]any); ok && len(calErrs) > 0 {
+				return nil, fmt.Errorf("calendar freebusy returned errors for %q; cannot suggest free times safely", calID)
+			}
 			items, _ := calendar["busy"].([]any)
 			for _, item := range items {
 				rangeValue, _ := item.(map[string]any)
@@ -500,7 +682,7 @@ func safeLeafName(name string) string {
 }
 
 func safeDownloadName(name, id string) string {
-	cleanID := regexp.MustCompile(`[^a-zA-Z0-9_-]`).ReplaceAllString(id, "_")
+	cleanID := cleanDownloadID.ReplaceAllString(id, "_")
 	if len(cleanID) > 64 {
 		cleanID = cleanID[:64]
 	}
@@ -572,19 +754,35 @@ func publishDownload(tempName, desired string) (string, error) {
 			}
 			return candidate, nil
 		} else if !errors.Is(err, os.ErrExist) {
-			// Hard links can be unavailable on a filesystem. Rename after an
-			// existence check as a compatibility fallback, retaining no-replace
-			// behavior for the normal Windows/NTFS path.
-			if _, statErr := os.Stat(candidate); statErr == nil {
-				continue
-			} else if !errors.Is(statErr, os.ErrNotExist) {
-				return "", statErr
+			// Hard links can be unavailable on some filesystems (e.g. FAT/NFS).
+			// Atomically create the destination with O_CREATE|O_EXCL and copy so
+			// concurrent downloads never clobber an existing file.
+			dst, openErr := os.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if openErr != nil {
+				if errors.Is(openErr, os.ErrExist) {
+					continue
+				}
+				return "", openErr
 			}
-			if renameErr := os.Rename(tempName, candidate); renameErr == nil {
-				return candidate, nil
-			} else if !errors.Is(renameErr, os.ErrExist) {
-				return "", renameErr
+			src, srcErr := os.Open(tempName)
+			if srcErr != nil {
+				_ = dst.Close()
+				_ = os.Remove(candidate)
+				return "", srcErr
 			}
+			_, copyErr := io.Copy(dst, src)
+			_ = src.Close()
+			if closeErr := dst.Close(); copyErr == nil {
+				copyErr = closeErr
+			}
+			if copyErr != nil {
+				_ = os.Remove(candidate)
+				return "", copyErr
+			}
+			if rmErr := os.Remove(tempName); rmErr != nil {
+				return candidate, fmt.Errorf("download published at %s but temporary cleanup failed: %w", candidate, rmErr)
+			}
+			return candidate, nil
 		}
 	}
 	return "", errors.New("could not allocate a unique download filename")

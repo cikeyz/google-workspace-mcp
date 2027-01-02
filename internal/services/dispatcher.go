@@ -25,6 +25,7 @@ var ErrWriteRequiresStage = errors.New("write tool must be staged before dispatc
 type Dispatcher struct {
 	API               *googleapi.Client
 	Hosted            *HostedRouter
+	Uploads           *UploadStore
 	RequireUploadRoot bool
 }
 
@@ -114,6 +115,27 @@ func (d *Dispatcher) ValidateMutationArguments(name string, args map[string]any)
 		path := driveSourcePath(args)
 		if path == "" {
 			return errors.New("source or local_path is required")
+		}
+	case "google_gmail_send":
+		to := strings.TrimSpace(stringArg(args, "to", ""))
+		if to == "" {
+			return errors.New("to is required")
+		}
+		if _, err := parseEmailHeader(to, "to"); err != nil {
+			return err
+		}
+		for _, header := range []string{"cc", "bcc"} {
+			if value := strings.TrimSpace(stringArg(args, header, "")); value != "" {
+				if _, err := parseEmailHeader(value, header); err != nil {
+					return err
+				}
+			}
+		}
+		if strings.TrimSpace(stringArg(args, "subject", "")) == "" {
+			return errors.New("subject must be non-empty")
+		}
+		if strings.TrimSpace(stringArg(args, "body", "")) == "" {
+			return errors.New("body must be non-empty")
 		}
 	case "google_drive_create_file":
 		if strings.TrimSpace(stringArg(args, "name", "")) == "" {

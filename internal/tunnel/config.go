@@ -17,14 +17,15 @@ const maxHeaderTimeoutMs = int((24 * time.Hour) / time.Millisecond)
 // ForwardConfig configures one local HTTP/1.1 proxy backed by one or more
 // in-process SSH tunnel lanes.
 type ForwardConfig struct {
-	Name                    string `json:"name"`
-	LocalPort               int    `json:"localPort"`
-	RemotePort              int    `json:"remotePort"`
-	PoolSize                int    `json:"poolSize,omitempty"`
-	InternalPorts           []int  `json:"internalPorts,omitempty"` // Legacy compatibility: infers PoolSize if PoolSize is omitted.
-	ProbePath               string `json:"probePath,omitempty"`
-	ProbeExpectedStatuses   []int  `json:"probeExpectedStatuses,omitempty"`
-	ResponseHeaderTimeoutMs int    `json:"responseHeaderTimeoutMs,omitempty"`
+	Name                    string            `json:"name"`
+	LocalPort               int               `json:"localPort"`
+	RemotePort              int               `json:"remotePort"`
+	PoolSize                int               `json:"poolSize,omitempty"`
+	InternalPorts           []int             `json:"internalPorts,omitempty"` // Legacy compatibility: infers PoolSize if PoolSize is omitted.
+	ProbePath               string            `json:"probePath,omitempty"`
+	ProbeExpectedStatuses   []int             `json:"probeExpectedStatuses,omitempty"`
+	ResponseHeaderTimeoutMs int               `json:"responseHeaderTimeoutMs,omitempty"`
+	FileBridge              *FileBridgeConfig `json:"fileBridge,omitempty"`
 }
 
 // Config is the JSON configuration loaded by the tunnel supervisor.
@@ -39,6 +40,10 @@ type Config struct {
 	RelayPort          int             `json:"relayPort"`
 	Forwards           []ForwardConfig `json:"forwards"`
 	Edges              []string        `json:"edges,omitempty"`
+
+	// ConfigPath is populated by LoadConfig and excluded from JSON serialization
+	// so the file bridge can block reading the tunnel config file itself.
+	ConfigPath string `json:"-"`
 }
 
 // ServiceSpec is the validated runtime configuration for one proxied service.
@@ -50,6 +55,7 @@ type ServiceSpec struct {
 	ProbePath             string
 	ProbeExpectedStatuses []int
 	ResponseHeaderTimeout time.Duration
+	FileBridge            *FileBridgeConfig
 }
 
 // LoadConfig reads, parses, normalizes paths relative to the config directory,
@@ -68,6 +74,7 @@ func LoadConfig(path string) (Config, string, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return Config{}, cfgDir, fmt.Errorf("parse config %s: %w", abs, err)
 	}
+	cfg.ConfigPath = abs
 	if err := cfg.normalizePaths(cfgDir); err != nil {
 		return Config{}, cfgDir, err
 	}
@@ -91,6 +98,29 @@ func (c *Config) normalizePaths(baseDir string) error {
 			return fmt.Errorf("resolve knownHostsFile: %w", err)
 		}
 		c.KnownHostsFile = resolved
+	}
+	for i := range c.Forwards {
+		fb := c.Forwards[i].FileBridge
+		if fb == nil {
+			continue
+		}
+		if strings.TrimSpace(fb.DownloadDir) != "" {
+			resolved, err := resolveConfigPath(fb.DownloadDir, baseDir)
+			if err != nil {
+				return fmt.Errorf("resolve %s.fileBridge.downloadDir: %w", c.Forwards[i].Name, err)
+			}
+			fb.DownloadDir = resolved
+		}
+		for j := range fb.UploadRoots {
+			if strings.TrimSpace(fb.UploadRoots[j]) == "" {
+				continue
+			}
+			resolved, err := resolveConfigPath(fb.UploadRoots[j], baseDir)
+			if err != nil {
+				return fmt.Errorf("resolve %s.fileBridge.uploadRoots[%d]: %w", c.Forwards[i].Name, j, err)
+			}
+			fb.UploadRoots[j] = resolved
+		}
 	}
 	return nil
 }
@@ -257,6 +287,31 @@ func (c *Config) ServiceSpecs() ([]ServiceSpec, error) {
 			headerTimeout = time.Duration(fwd.ResponseHeaderTimeoutMs) * time.Millisecond
 		}
 
+		var fbCopy *FileBridgeConfig
+		if fwd.FileBridge != nil {
+			if fwd.FileBridge.Enabled {
+				if strings.TrimSpace(fwd.FileBridge.DownloadDir) == "" {
+					return nil, fmt.Errorf("%s.fileBridge.downloadDir is required when fileBridge is enabled", name)
+				}
+				if fwd.FileBridge.MaxDownloadMiB < 0 || fwd.FileBridge.MaxDownloadMiB > maxBridgeMaxDownloadMiB {
+					return nil, fmt.Errorf("invalid %s.fileBridge.maxDownloadMiB: %d", name, fwd.FileBridge.MaxDownloadMiB)
+				}
+				if fwd.FileBridge.MaxUploadMiB < 0 || fwd.FileBridge.MaxUploadMiB > maxBridgeMaxUploadMiB {
+					return nil, fmt.Errorf("invalid %s.fileBridge.maxUploadMiB: %d", name, fwd.FileBridge.MaxUploadMiB)
+				}
+				for idx, root := range fwd.FileBridge.UploadRoots {
+					if strings.TrimSpace(root) == "" {
+						return nil, fmt.Errorf("%s.fileBridge.uploadRoots[%d] must be non-empty", name, idx)
+					}
+				}
+			}
+			cloned := *fwd.FileBridge
+			if len(fwd.FileBridge.UploadRoots) > 0 {
+				cloned.UploadRoots = append([]string(nil), fwd.FileBridge.UploadRoots...)
+			}
+			fbCopy = &cloned
+		}
+
 		specs = append(specs, ServiceSpec{
 			Name:                  name,
 			LocalPort:             fwd.LocalPort,
@@ -265,6 +320,7 @@ func (c *Config) ServiceSpecs() ([]ServiceSpec, error) {
 			ProbePath:             probePath,
 			ProbeExpectedStatuses: expected,
 			ResponseHeaderTimeout: headerTimeout,
+			FileBridge:            fbCopy,
 		})
 	}
 	return specs, nil

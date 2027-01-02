@@ -39,6 +39,12 @@ func (h *ProxyHandle) Wait() {
 	}
 }
 
+// ProxyOptions holds optional middleware settings for StartHTTPProxyWithOptions.
+type ProxyOptions struct {
+	FileBridge   *FileBridgeConfig
+	BlockedPaths []string
+}
+
 // StartHTTPProxy starts a local HTTP/1.1 keep-alive reverse proxy on 127.0.0.1:<port>
 // forwarding across ready lanes. It flushes SSE immediately, supports 101 WebSocket
 // upgrades natively (including TCP half-close), and never automatically retries
@@ -48,6 +54,19 @@ func StartHTTPProxy(
 	name string,
 	listenPort int,
 	getLanes func() []ProxyLane,
+	log *FileLogger,
+) (*ProxyHandle, error) {
+	return StartHTTPProxyWithOptions(ctx, name, listenPort, getLanes, ProxyOptions{}, log)
+}
+
+// StartHTTPProxyWithOptions starts the local HTTP/1.1 keep-alive reverse proxy
+// with optional per-service middleware such as the Workspace file bridge.
+func StartHTTPProxyWithOptions(
+	ctx context.Context,
+	name string,
+	listenPort int,
+	getLanes func() []ProxyLane,
+	opts ProxyOptions,
 	log *FileLogger,
 ) (*ProxyHandle, error) {
 	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", listenPort))
@@ -70,12 +89,12 @@ func StartHTTPProxy(
 		Transport:     rt,
 		FlushInterval: -1, // Flush immediately for SSE and streaming responses.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			if errors.Is(err, context.Canceled) {
+			if errors.Is(err, context.Canceled) && ctx.Err() == nil {
 				return
 			}
 			status := http.StatusBadGateway
 			msg := fmt.Sprintf("%s: upstream error (%v)", name, err)
-			if errors.Is(err, errNoReadyLane) {
+			if errors.Is(err, errNoReadyLane) || ctx.Err() != nil {
 				status = http.StatusServiceUnavailable
 				msg = fmt.Sprintf("%s: no healthy tunnel lane available", name)
 			} else if isTimeoutErr(err) {
@@ -91,8 +110,13 @@ func StartHTTPProxy(
 		},
 	}
 
+	var handler http.Handler = proxy
+	if opts.FileBridge != nil && opts.FileBridge.Enabled {
+		handler = newFileBridgeHandler(name, proxy, rt, *opts.FileBridge, opts.BlockedPaths, log)
+	}
+
 	srv := &http.Server{
-		Handler:           proxy,
+		Handler:           handler,
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
@@ -160,9 +184,11 @@ func (p *poolRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 		return resp, nil
 	}
 
-	// RFC 9110 section 9.2.2: retry once ONLY for bodyless safe GET/HEAD before any
-	// response when the client context is still alive. Never replay POST or bodies.
-	if !safeBodyless || req.Context().Err() != nil {
+	// If the chosen lane dropped its session before sending any bytes
+	// (errNoReadyLane), retry once on a healthy sibling lane for any HTTP method.
+	// Otherwise, RFC 9110 section 9.2.2: retry once ONLY for bodyless safe
+	// GET/HEAD before any response when the client context is still alive.
+	if req.Context().Err() != nil || (!safeBodyless && !errors.Is(err, errNoReadyLane)) {
 		return nil, err
 	}
 

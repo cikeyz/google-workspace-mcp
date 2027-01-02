@@ -170,9 +170,13 @@ func (s *persistingTokenSource) ForceRefresh(ctx context.Context) (*oauth2.Token
 	if refreshed == nil {
 		return nil, errors.New("OAuth token refresh returned an empty token")
 	}
-	// Replace the cached source so subsequent requests use the refreshed token
-	// without making an extra refresh call.
-	s.source = s.config.TokenSource(ctx, refreshed)
+	// Replace the cached source with a long-lived context so future refreshes
+	// never inherit a request-scoped context that cancels after this HTTP call.
+	baseCtx := s.context
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	s.source = s.config.TokenSource(baseCtx, refreshed)
 	return s.persistLocked(refreshed)
 }
 

@@ -209,9 +209,25 @@ func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool)
 		if !onlyLegacyArgs(args, "to", "cc", "bcc", "subject", "body") {
 			return nil, false
 		}
-		copyCSV("to", "to")
-		copyCSV("cc", "cc")
-		copyCSV("bcc", "bcc")
+		copyAddresses := func(hostedName, legacyName string) bool {
+			raw := strings.TrimSpace(stringArg(args, legacyName, ""))
+			if raw == "" {
+				return true
+			}
+			parsed, err := mail.ParseAddressList(raw)
+			if err != nil || len(parsed) == 0 {
+				return false
+			}
+			out := make([]string, 0, len(parsed))
+			for _, addr := range parsed {
+				out = append(out, addr.Address)
+			}
+			result[hostedName] = out
+			return true
+		}
+		if !copyAddresses("to", "to") || !copyAddresses("cc", "cc") || !copyAddresses("bcc", "bcc") {
+			return nil, false
+		}
 		copyArg("subject", "subject")
 		copyArg("body", "body")
 	case "google_calendar_create":
@@ -292,7 +308,7 @@ func onlyLegacyArgs(args map[string]any, allowed ...string) bool {
 		allowedSet[name] = struct{}{}
 	}
 	for name, value := range args {
-		if value == nil {
+		if value == nil || strings.HasPrefix(name, "__") {
 			continue
 		}
 		if _, ok := allowedSet[name]; !ok {
@@ -311,11 +327,10 @@ func copyTaskDue(result, args map[string]any) bool {
 	if err != nil {
 		return false
 	}
-	result["scheduledDate"] = parsed.Format("2006-01-02")
-	result["scheduledTime"] = parsed.Format("15:04:05")
-	if zone := parsed.Location().String(); zone != "" && zone != "Local" {
-		result["timeZone"] = zone
-	}
+	utc := parsed.UTC()
+	result["scheduledDate"] = utc.Format("2006-01-02")
+	result["scheduledTime"] = utc.Format("15:04:05")
+	result["timeZone"] = "UTC"
 	return true
 }
 
@@ -592,13 +607,12 @@ func (d *Dispatcher) driveReplaceContent(ctx context.Context, args map[string]an
 	if err != nil {
 		return nil, err
 	}
-	path := driveSourcePath(args)
-	source, err := d.openUploadFile(path)
+	source, defaultName, err := d.openUploadSource(args)
 	if err != nil {
 		return nil, fmt.Errorf("open source: %w", err)
 	}
 	defer source.file.Close()
-	contentType := uploadMIMEType(stringArg(args, "name", path))
+	contentType := uploadMIMEType(stringArg(args, "name", defaultName))
 	result, err := d.API.ResumableUploadReader(ctx, http.MethodPatch, "https://www.googleapis.com/upload/drive/v3/files/"+id, url.Values{"supportsAllDrives": {"true"}, "keepRevisionForever": {boolString(args, "keep_revision_forever", false)}, "fields": {"*"}}, map[string]any{}, contentType, source.file, source.size)
 	if err != nil {
 		return nil, err
@@ -745,13 +759,12 @@ func driveParentIDs(raw string) []string {
 }
 
 func (d *Dispatcher) driveUpload(ctx context.Context, args map[string]any) (any, error) {
-	path := driveSourcePath(args)
-	source, err := d.openUploadFile(path)
+	source, defaultName, err := d.openUploadSource(args)
 	if err != nil {
 		return nil, fmt.Errorf("open source: %w", err)
 	}
 	defer source.file.Close()
-	name := stringArg(args, "name", filepath.Base(path))
+	name := stringArg(args, "name", defaultName)
 	contentType := uploadMIMEType(name)
 	metadata := map[string]any{"name": name, "mimeType": contentType}
 	if metadata["name"] == "" {
@@ -1347,31 +1360,72 @@ type uploadSource struct {
 	digest [32]byte
 }
 
+func (d *Dispatcher) openUploadSource(args map[string]any) (uploadSource, string, error) {
+	path := driveSourcePath(args)
+	if path == "" {
+		return uploadSource{}, "", errors.New("source or local_path is required")
+	}
+	expectedSHA := strings.TrimSpace(stringArg(args, "__staged_sha256", ""))
+	expectedSize, hasExpectedSize := int64Arg(args, "__staged_size")
+	if !hasExpectedSize {
+		expectedSize = -1
+	}
+	if IsUploadURI(path) {
+		if d == nil || d.Uploads == nil {
+			return uploadSource{}, "", errors.New("upload blob store is not configured")
+		}
+		id, err := ParseUploadID(path)
+		if err != nil {
+			return uploadSource{}, "", err
+		}
+		owner := strings.TrimSpace(stringArg(args, "__upload_owner", ""))
+		source, meta, err := d.Uploads.Open(id, owner, expectedSHA, expectedSize)
+		if err != nil {
+			return uploadSource{}, "", err
+		}
+		return source, meta.Name, nil
+	}
+	source, err := d.openUploadFile(path)
+	if err != nil {
+		return uploadSource{}, "", err
+	}
+	if hasExpectedSize && source.size != expectedSize {
+		_ = source.file.Close()
+		return uploadSource{}, "", errors.New("local file size changed since staging; stage the write again")
+	}
+	if expectedSHA != "" && !strings.EqualFold(hex.EncodeToString(source.digest[:]), expectedSHA) {
+		_ = source.file.Close()
+		return uploadSource{}, "", errors.New("local file SHA-256 changed since staging; stage the write again")
+	}
+	return source, filepath.Base(path), nil
+}
+
 func (d *Dispatcher) openUploadFile(path string) (uploadSource, error) {
-	resolved, info, maxBytes, err := d.validateUploadPath(path)
+	file, info, maxBytes, _, err := d.openValidatedUploadFile(path)
 	if err != nil {
 		return uploadSource{}, err
 	}
-	file, err := os.Open(resolved)
-	if err != nil {
-		return uploadSource{}, fmt.Errorf("open local_path: %w", err)
-	}
 	digest := sha256.New()
-	if _, err := io.CopyN(digest, file, maxBytes+1); err != nil && !errors.Is(err, io.EOF) {
+	written, err := io.Copy(digest, io.LimitReader(file, maxBytes+1))
+	if err != nil {
 		_ = file.Close()
 		return uploadSource{}, fmt.Errorf("hash local_path: %w", err)
+	}
+	if written > maxBytes {
+		_ = file.Close()
+		return uploadSource{}, fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
+	if written != info.Size() {
+		_ = file.Close()
+		return uploadSource{}, errors.New("local_path changed while reading for upload")
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		_ = file.Close()
 		return uploadSource{}, fmt.Errorf("rewind local_path: %w", err)
 	}
-	if info.Size() > maxBytes {
-		_ = file.Close()
-		return uploadSource{}, fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
-	}
 	var checksum [32]byte
 	copy(checksum[:], digest.Sum(nil))
-	return uploadSource{file: file, size: info.Size(), digest: checksum}, nil
+	return uploadSource{file: file, size: written, digest: checksum}, nil
 }
 
 func titleHeader(value string) string {

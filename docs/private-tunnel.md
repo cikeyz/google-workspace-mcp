@@ -97,8 +97,35 @@ because the tunnel never accepts an unknown host key.
    - Each entry in `forwards` supports optional fields: `poolSize` (set to `2` or
      more for parallel in-process SSH lanes with failover and concurrency; default
      `1`), `probePath` (default `/`), `probeExpectedStatuses` (HTTP statuses
-     accepted as healthy; defaults to non-5xx `200`-`499`), and
-     `responseHeaderTimeoutMs` (default `0`, unlimited for streaming daemons).
+     accepted as healthy; defaults to non-5xx `200`-`499`),
+     `responseHeaderTimeoutMs` (default `0`, unlimited for streaming daemons),
+     and optional `fileBridge` for transparent local file downloads and uploads
+     on the Google Workspace forward:
+
+     ```json
+     {
+       "name": "GoogleWorkspace",
+       "localPort": 8765,
+       "remotePort": 8765,
+       "poolSize": 2,
+       "fileBridge": {
+         "enabled": true,
+         "downloadDir": "C:\\Users\\<you>\\Downloads\\google-workspace",
+         "uploadRoots": ["C:\\Users\\<you>\\Documents"],
+         "maxDownloadMiB": 512,
+         "maxUploadMiB": 64
+       }
+     }
+     ```
+
+     When `fileBridge.enabled` is true, `google_drive_download`,
+     `google_drive_revision_download`, and `google_gmail_attachment_download`
+     stream directly to `downloadDir` (with HTTP `Range` resume and zero server
+     disk spooling) and return the local path. `google_drive_upload` and
+     `google_drive_replace_content` authenticate the bearer token before reading
+     any file inside `uploadRoots`, stream the file into an immutable server
+     blob in one request, and keep staging/approval/commit unchanged. Setting
+     `poolSize: 2` keeps MCP JSON-RPC calls responsive during large transfers.
 3. The config holds a secret and the key has no passphrase, so let only your account
    and SYSTEM read them:
 

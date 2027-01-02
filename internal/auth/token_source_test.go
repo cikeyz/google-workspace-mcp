@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -164,4 +166,53 @@ func readTokenFromBytes(raw tokenEnvelope) (*tokenEnvelope, error) {
 	}
 	raw.AccessToken = access
 	return &raw, nil
+}
+
+func TestForceRefreshDoesNotBindStoredSourceToRequestContext(t *testing.T) {
+	calls := 0
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		// Return a token expiring in 1s (inside oauth2's 10s expiry delta) on
+		// call 1 so the next Token() triggers a second refresh.
+		expiresIn := 1
+		if calls > 1 {
+			expiresIn = 3600
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "token-" + string(rune('0'+calls)),
+			"token_type":    "Bearer",
+			"refresh_token": "refresh-1",
+			"expires_in":    expiresIn,
+		})
+	}))
+	defer tokenServer.Close()
+
+	cfg := &oauth2.Config{
+		ClientID:     "cid",
+		ClientSecret: "csecret",
+		Endpoint:     oauth2.Endpoint{TokenURL: tokenServer.URL},
+	}
+	src := &persistingTokenSource{
+		source:   cfg.TokenSource(context.Background(), &oauth2.Token{RefreshToken: "refresh-1"}),
+		config:   cfg,
+		context:  context.Background(),
+		path:     filepath.Join(t.TempDir(), "token.json"),
+		template: tokenEnvelope{RefreshToken: "refresh-1", TokenType: "Bearer"},
+	}
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	if _, err := src.ForceRefresh(reqCtx); err != nil {
+		t.Fatalf("ForceRefresh failed: %v", err)
+	}
+	// Cancel the original HTTP request context; future refreshes must still succeed.
+	cancel()
+
+	tok, err := src.Token()
+	if err != nil {
+		t.Fatalf("subsequent Token() failed after ForceRefresh request ctx cancelled: %v", err)
+	}
+	if tok.AccessToken != "token-2" {
+		t.Fatalf("expected refreshed token-2, got %q", tok.AccessToken)
+	}
 }

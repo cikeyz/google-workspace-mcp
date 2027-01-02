@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Added authenticated binary file transfer endpoints (`/files/download`,
+  `/files/upload`, `/files/upload-and-stage`, `/files/tickets/`, and
+  `/files/auth-check`) on the daemon plus an opt-in 1-RTT local `fileBridge` in
+  `cmd/ssh-tunnel`, allowing remote MCP clients to download directly to local
+  disk (with HTTP `Range` resume and zero server download spooling) and upload
+  from configured laptop roots into immutable stage-time server blobs.
+- Hardened staged upload integrity, OAuth recovery, schema validation, and
+  tunnel liveness: persisted stage-time SHA-256/size/modtime baselines across
+  daemon restarts, prevented `ForceRefresh` from binding future OAuth refreshes
+  to a short-lived request context, fixed enum type-confusion in `jsonEqual`,
+  avoided false SSH keepalive kills during active bulk transfers, cached
+  `registry.Load`, and reused 8 MiB resumable upload chunk buffers.
 - Fixed tool discovery for strict MCP clients. All tools now advertise object
   output schemas. Read staged writes from `google_write_list_staged` under
   `result`. Hosted arrays, scalars, and null use the same field. Existing

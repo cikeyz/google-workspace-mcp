@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -19,96 +20,94 @@ import (
 // local REST handlers so hosted tool availability cannot weaken the safety
 // gate.
 func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map[string]any) (func(context.Context) error, []string, error) {
+	return d.buildRevalidator(ctx, tool, args, false)
+}
+
+// BuildRehydratedRevalidator rebuilds a revalidator after daemon restart using
+// only the stage-time baselines persisted in args. It fails closed when a
+// required stage-time baseline is missing rather than capturing current state.
+func (d *Dispatcher) BuildRehydratedRevalidator(ctx context.Context, tool string, args map[string]any) (func(context.Context) error, []string, error) {
+	return d.buildRevalidator(ctx, tool, args, true)
+}
+
+func (d *Dispatcher) buildRevalidator(ctx context.Context, tool string, args map[string]any, rehydrating bool) (func(context.Context) error, []string, error) {
 	if d == nil || d.API == nil {
 		return nil, nil, nil
 	}
 	if strings.HasPrefix(tool, "google_drive_") {
 		if path := driveSourcePath(args); path != "" && (tool == "google_drive_upload" || tool == "google_drive_replace_content") {
-			resolved, _, _, err := d.validateUploadPath(path)
-			if err != nil {
-				return nil, nil, err
-			}
-			snapshot, err := snapshotLocalFile(resolved)
-			if err != nil {
-				return nil, nil, err
-			}
-			parentID := stringArg(args, "parent_folder_id", "")
-			var parentSnapshot *resourceSnapshot
-			fileID := stringArg(args, "file_id", "")
-			var fileSnapshot *resourceSnapshot
-			if fileID != "" {
-				captured, captureErr := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
-				if captureErr != nil {
-					return nil, nil, fmt.Errorf("capture Drive target state: %w", captureErr)
-				}
-				fileSnapshot = &captured
-			}
-			if parentID != "" {
-				captured, captureErr := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": parentID, "full": false})
-				if captureErr != nil {
-					return nil, nil, fmt.Errorf("capture Drive destination state: %w", captureErr)
-				}
-				parentSnapshot = &captured
-			}
-			checks := []string{"local file size, modified time, and SHA-256 unchanged"}
-			if fileSnapshot != nil {
-				checks = append(checks, "Drive target version, modified time, parents, and MIME type unchanged")
-			}
-			if parentSnapshot != nil {
-				checks = append(checks, "Drive destination folder unchanged")
-			}
-			return func(revalidateCtx context.Context) error {
-				resolved, _, _, err := d.validateUploadPath(path)
-				if err != nil {
-					return err
-				}
-				if err := snapshot.verify(resolved); err != nil {
-					return err
-				}
-				if fileSnapshot != nil {
-					if err := d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, *fileSnapshot); err != nil {
-						return err
-					}
-				}
-				if parentSnapshot != nil {
-					return d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": parentID, "full": false}, *parentSnapshot)
-				}
-				return nil
-			}, checks, nil
+			return d.buildUploadRevalidator(ctx, args, path, rehydrating)
 		}
 		fileID := stringArg(args, "file_id", "")
 		if tool == "google_drive_share" && fileID != "" {
-			target, err := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
-			if err != nil {
-				return nil, nil, fmt.Errorf("capture Drive target state: %w", err)
-			}
-			permissions, err := d.captureSnapshot(ctx, "google_drive_permissions", map[string]any{"file_id": fileID})
-			if err != nil {
-				return nil, nil, fmt.Errorf("capture Drive permissions state: %w", err)
+			var target resourceSnapshot
+			var permissions resourceSnapshot
+			if rehydrating {
+				fileHash := strings.TrimSpace(stringArg(args, "__staged_file_snapshot_hash", ""))
+				permHash := strings.TrimSpace(stringArg(args, "__staged_permissions_snapshot_hash", ""))
+				if fileHash == "" || permHash == "" {
+					return nil, nil, errors.New("revalidation baseline missing after restart; stage the write again")
+				}
+				target = resourceSnapshot{ContentHash: fileHash}
+				permissions = resourceSnapshot{ContentHash: permHash}
+			} else {
+				var err error
+				target, err = d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
+				if err != nil {
+					return nil, nil, fmt.Errorf("capture Drive target state: %w", err)
+				}
+				permissions, err = d.captureSnapshot(ctx, "google_drive_permissions", map[string]any{"file_id": fileID})
+				if err != nil {
+					return nil, nil, fmt.Errorf("capture Drive permissions state: %w", err)
+				}
+				args["__staged_file_snapshot_hash"] = target.ContentHash
+				args["__staged_permissions_snapshot_hash"] = permissions.ContentHash
 			}
 			return func(revalidateCtx context.Context) error {
-				if err := d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, target); err != nil {
+				if err := d.verifySnapshotHash(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, target); err != nil {
 					return err
 				}
-				return d.verifySnapshot(revalidateCtx, "google_drive_permissions", map[string]any{"file_id": fileID}, permissions)
+				return d.verifySnapshotHash(revalidateCtx, "google_drive_permissions", map[string]any{"file_id": fileID}, permissions)
 			}, []string{"Drive target and permissions unchanged"}, nil
 		}
 		if fileID != "" {
-			snapshot, err := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
-			if err != nil {
-				return nil, nil, fmt.Errorf("capture Drive state: %w", err)
+			var snapshot resourceSnapshot
+			if rehydrating {
+				fileHash := strings.TrimSpace(stringArg(args, "__staged_file_snapshot_hash", ""))
+				if fileHash == "" {
+					return nil, nil, errors.New("revalidation baseline missing after restart; stage the write again")
+				}
+				snapshot = resourceSnapshot{ContentHash: fileHash}
+			} else {
+				var err error
+				snapshot, err = d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
+				if err != nil {
+					return nil, nil, fmt.Errorf("capture Drive state: %w", err)
+				}
+				args["__staged_file_snapshot_hash"] = snapshot.ContentHash
 			}
 			return func(revalidateCtx context.Context) error {
-				return d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, snapshot)
+				return d.verifySnapshotHash(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, snapshot)
 			}, []string{"Drive file version, modified time, parents, and MIME type unchanged"}, nil
 		}
 		if parent := stringArg(args, "parent_folder_id", ""); parent != "" {
-			snapshot, err := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": parent, "full": false})
-			if err != nil {
-				return nil, nil, fmt.Errorf("capture Drive parent state: %w", err)
+			var snapshot resourceSnapshot
+			if rehydrating {
+				parentHash := strings.TrimSpace(stringArg(args, "__staged_parent_snapshot_hash", ""))
+				if parentHash == "" {
+					return nil, nil, errors.New("revalidation baseline missing after restart; stage the write again")
+				}
+				snapshot = resourceSnapshot{ContentHash: parentHash}
+			} else {
+				var err error
+				snapshot, err = d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": parent, "full": false})
+				if err != nil {
+					return nil, nil, fmt.Errorf("capture Drive parent state: %w", err)
+				}
+				args["__staged_parent_snapshot_hash"] = snapshot.ContentHash
 			}
 			return func(revalidateCtx context.Context) error {
-				return d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": parent, "full": false}, snapshot)
+				return d.verifySnapshotHash(revalidateCtx, "google_drive_get", map[string]any{"file_id": parent, "full": false}, snapshot)
 			}, []string{"Drive destination folder unchanged"}, nil
 		}
 	}
@@ -117,12 +116,23 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 	if getter == "" {
 		return nil, nil, nil
 	}
-	snapshot, err := d.captureSnapshot(ctx, getter, getterArgs)
-	if err != nil {
-		return nil, nil, fmt.Errorf("capture %s state: %w", getter, err)
+	var snapshot resourceSnapshot
+	if rehydrating {
+		snapHash := strings.TrimSpace(stringArg(args, "__staged_snapshot_hash", ""))
+		if snapHash == "" {
+			return nil, nil, errors.New("revalidation baseline missing after restart; stage the write again")
+		}
+		snapshot = resourceSnapshot{ContentHash: snapHash}
+	} else {
+		var err error
+		snapshot, err = d.captureSnapshot(ctx, getter, getterArgs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("capture %s state: %w", getter, err)
+		}
+		args["__staged_snapshot_hash"] = snapshot.ContentHash
 	}
 	return func(revalidateCtx context.Context) error {
-		return d.verifySnapshot(revalidateCtx, getter, getterArgs, snapshot)
+		return d.verifySnapshotHash(revalidateCtx, getter, getterArgs, snapshot)
 	}, fields, nil
 }
 
@@ -260,28 +270,32 @@ type localFileSnapshot struct {
 	SHA256  string
 }
 
-func snapshotLocalFile(path string) (localFileSnapshot, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return localFileSnapshot{}, err
-	}
-	defer file.Close()
-	stat, err := file.Stat()
-	if err != nil {
-		return localFileSnapshot{}, err
-	}
+func snapshotFileHandle(file *os.File, stat os.FileInfo, maxBytes int64) (localFileSnapshot, error) {
 	if !stat.Mode().IsRegular() {
 		return localFileSnapshot{}, errors.New("local_path must reference a regular file")
 	}
 	digest := sha256.New()
-	if _, err := io.Copy(digest, file); err != nil {
+	var written int64
+	var err error
+	if maxBytes > 0 {
+		written, err = io.Copy(digest, io.LimitReader(file, maxBytes+1))
+	} else {
+		written, err = io.Copy(digest, file)
+	}
+	if err != nil {
 		return localFileSnapshot{}, err
 	}
-	return localFileSnapshot{Size: stat.Size(), ModTime: stat.ModTime().UnixNano(), SHA256: hex.EncodeToString(digest.Sum(nil))}, nil
+	if maxBytes > 0 && written > maxBytes {
+		return localFileSnapshot{}, fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
+	if written != stat.Size() {
+		return localFileSnapshot{}, errors.New("local file changed while reading for staging")
+	}
+	return localFileSnapshot{Size: written, ModTime: stat.ModTime().UnixNano(), SHA256: hex.EncodeToString(digest.Sum(nil))}, nil
 }
 
-func (snapshot localFileSnapshot) verify(path string) error {
-	actual, err := snapshotLocalFile(path)
+func (snapshot localFileSnapshot) verifyHandle(file *os.File, stat os.FileInfo, maxBytes int64) error {
+	actual, err := snapshotFileHandle(file, stat, maxBytes)
 	if err != nil {
 		return err
 	}
@@ -289,4 +303,203 @@ func (snapshot localFileSnapshot) verify(path string) error {
 		return errors.New("local file changed since staging; stage the write again")
 	}
 	return nil
+}
+
+func (d *Dispatcher) buildUploadRevalidator(ctx context.Context, args map[string]any, path string, rehydrating bool) (func(context.Context) error, []string, error) {
+	persistedSHA := strings.TrimSpace(stringArg(args, "__staged_sha256", ""))
+	persistedSize, hasPersistedSize := int64Arg(args, "__staged_size")
+	// Persist nanosecond modtime as a decimal string so JSON float64 decoding
+	// never loses precision above 2^53 on daemon restart.
+	persistedModTime, hasPersistedModTime := int64Arg(args, "__staged_modtime")
+	persistedFileHash := strings.TrimSpace(stringArg(args, "__staged_file_snapshot_hash", ""))
+	persistedParentHash := strings.TrimSpace(stringArg(args, "__staged_parent_snapshot_hash", ""))
+	if rehydrating && (persistedSHA == "" || !hasPersistedSize) {
+		return nil, nil, errors.New("revalidation baseline missing after restart; stage the write again")
+	}
+	isRehydrating := rehydrating || (persistedSHA != "" && hasPersistedSize)
+
+	var (
+		localSnap localFileSnapshot
+		uploadID  string
+		owner     string
+		checks    []string
+	)
+	if IsUploadURI(path) {
+		if d.Uploads == nil {
+			return nil, nil, errors.New("upload blob store is not configured")
+		}
+		var err error
+		uploadID, err = ParseUploadID(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		owner = strings.TrimSpace(stringArg(args, "__upload_owner", ""))
+		meta, err := d.Uploads.Inspect(uploadID, owner)
+		if err != nil {
+			return nil, nil, err
+		}
+		if isRehydrating {
+			if meta.Size != persistedSize || !strings.EqualFold(meta.SHA256, persistedSHA) {
+				return nil, nil, errors.New("staged upload blob changed since staging; stage the write again")
+			}
+		} else {
+			args["__staged_sha256"] = meta.SHA256
+			args["__staged_size"] = meta.Size
+			persistedSHA = meta.SHA256
+			persistedSize = meta.Size
+		}
+		checks = []string{"staged upload blob owner, size, and SHA-256 unchanged"}
+	} else {
+		file, info, maxBytes, _, err := d.openValidatedUploadFile(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		if isRehydrating {
+			localSnap = localFileSnapshot{
+				Size:    persistedSize,
+				ModTime: persistedModTime,
+				SHA256:  persistedSHA,
+			}
+			if !hasPersistedModTime {
+				// If an older state file only persisted size and SHA-256, verify
+				// content integrity without requiring modtime equality.
+				actual, snapErr := snapshotFileHandle(file, info, maxBytes)
+				_ = file.Close()
+				if snapErr != nil {
+					return nil, nil, snapErr
+				}
+				if actual.Size != persistedSize || !strings.EqualFold(actual.SHA256, persistedSHA) {
+					return nil, nil, errors.New("local file changed since staging; stage the write again")
+				}
+				localSnap.ModTime = actual.ModTime
+			} else {
+				_ = file.Close()
+			}
+		} else {
+			var snapErr error
+			localSnap, snapErr = snapshotFileHandle(file, info, maxBytes)
+			_ = file.Close()
+			if snapErr != nil {
+				return nil, nil, snapErr
+			}
+			args["__staged_sha256"] = localSnap.SHA256
+			args["__staged_size"] = localSnap.Size
+			args["__staged_modtime"] = strconv.FormatInt(localSnap.ModTime, 10)
+		}
+		checks = []string{"local file size, modified time, and SHA-256 unchanged"}
+	}
+
+	fileID := stringArg(args, "file_id", "")
+	parentID := stringArg(args, "parent_folder_id", "")
+	var fileSnapshot *resourceSnapshot
+	var parentSnapshot *resourceSnapshot
+	if fileID != "" {
+		if persistedFileHash != "" {
+			fileSnapshot = &resourceSnapshot{ContentHash: persistedFileHash}
+		} else if rehydrating {
+			return nil, nil, errors.New("Drive target revalidation baseline missing after restart; stage the write again")
+		} else {
+			captured, captureErr := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
+			if captureErr != nil {
+				return nil, nil, fmt.Errorf("capture Drive target state: %w", captureErr)
+			}
+			fileSnapshot = &captured
+			args["__staged_file_snapshot_hash"] = captured.ContentHash
+		}
+		checks = append(checks, "Drive target version, modified time, parents, and MIME type unchanged")
+	}
+	if parentID != "" {
+		if persistedParentHash != "" {
+			parentSnapshot = &resourceSnapshot{ContentHash: persistedParentHash}
+		} else if rehydrating {
+			return nil, nil, errors.New("Drive destination revalidation baseline missing after restart; stage the write again")
+		} else {
+			captured, captureErr := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": parentID, "full": false})
+			if captureErr != nil {
+				return nil, nil, fmt.Errorf("capture Drive destination state: %w", captureErr)
+			}
+			parentSnapshot = &captured
+			args["__staged_parent_snapshot_hash"] = captured.ContentHash
+		}
+		checks = append(checks, "Drive destination folder unchanged")
+	}
+
+	return func(revalidateCtx context.Context) error {
+		if uploadID != "" {
+			meta, err := d.Uploads.Inspect(uploadID, owner)
+			if err != nil {
+				return err
+			}
+			if meta.Size != persistedSize || !strings.EqualFold(meta.SHA256, persistedSHA) {
+				return errors.New("staged upload blob changed since staging; stage the write again")
+			}
+		} else {
+			file, info, maxBytes, _, err := d.openValidatedUploadFile(path)
+			if err != nil {
+				return err
+			}
+			verifyErr := localSnap.verifyHandle(file, info, maxBytes)
+			_ = file.Close()
+			if verifyErr != nil {
+				return verifyErr
+			}
+		}
+		if fileSnapshot != nil {
+			if err := d.verifySnapshotHash(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, *fileSnapshot); err != nil {
+				return err
+			}
+		}
+		if parentSnapshot != nil {
+			if err := d.verifySnapshotHash(revalidateCtx, "google_drive_get", map[string]any{"file_id": parentID, "full": false}, *parentSnapshot); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, checks, nil
+}
+
+func (d *Dispatcher) verifySnapshotHash(ctx context.Context, getter string, args map[string]any, expected resourceSnapshot) error {
+	actual, err := d.captureSnapshot(ctx, getter, args)
+	if err != nil {
+		return err
+	}
+	if expected.ID != "" {
+		if !reflect.DeepEqual(expected, actual) {
+			return errors.New("target changed since staging; inspect it and stage the write again")
+		}
+		return nil
+	}
+	if actual.ContentHash != expected.ContentHash {
+		return errors.New("target changed since staging; inspect it and stage the write again")
+	}
+	return nil
+}
+
+func int64Arg(args map[string]any, key string) (int64, bool) {
+	if args == nil {
+		return 0, false
+	}
+	raw, exists := args[key]
+	if !exists || raw == nil {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	case float64:
+		return int64(v), true
+	case json.Number:
+		parsed, err := v.Int64()
+		if err == nil {
+			return parsed, true
+		}
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
 }

@@ -206,7 +206,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, metadata R
 	if err != nil {
 		return Response{}, fmt.Errorf("marshal hosted MCP request: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, strings.NewReader(string(payload)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return Response{}, &TransportError{Err: err}
 	}

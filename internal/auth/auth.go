@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"time"
 
 	"golang.org/x/oauth2"
 	"google.golang.org/api/option"
@@ -12,7 +13,16 @@ import (
 
 // HTTPClient uses only an explicitly supplied token source. It never reads credentials.
 func HTTPClient(ctx context.Context, source oauth2.TokenSource) *http.Client {
-	transport := &oauth2.Transport{Source: source, Base: http.DefaultTransport}
+	baseTransport := http.DefaultTransport
+	if std, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := std.Clone()
+		cloned.MaxIdleConns = 64
+		cloned.MaxIdleConnsPerHost = 32
+		cloned.IdleConnTimeout = 90 * time.Second
+		cloned.ForceAttemptHTTP2 = true
+		baseTransport = cloned
+	}
+	transport := &oauth2.Transport{Source: source, Base: baseTransport}
 	client := &http.Client{Transport: &refreshOnUnauthorizedTransport{base: transport, source: source}}
 	// Do not impose a total response deadline here. Drive downloads and exports
 	// can legitimately stream for longer than a minute. JSON callers attach

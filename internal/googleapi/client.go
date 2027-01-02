@@ -165,31 +165,44 @@ func (c *Client) ResumableUploadReader(ctx context.Context, method, endpoint str
 	if err != nil {
 		return nil, fmt.Errorf("build resumable URL: %w", err)
 	}
-	startReq, err := http.NewRequestWithContext(ctx, method, startURL, bytes.NewReader(encoded))
-	if err != nil {
-		return nil, fmt.Errorf("build resumable request: %w", err)
-	}
-	startReq.Header.Set("Accept", "application/json")
-	startReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
-	startReq.Header.Set("X-Upload-Content-Type", contentType)
-	startReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(size, 10))
-	if c.UserAgent != "" {
-		startReq.Header.Set("User-Agent", c.UserAgent)
-	}
-	startResponse, err := c.HTTP.Do(startReq)
-	if err != nil {
-		return nil, err
-	}
-	if startResponse.StatusCode < 200 || startResponse.StatusCode >= 300 {
-		defer startResponse.Body.Close()
-		body, readErr := io.ReadAll(startResponse.Body)
-		if readErr != nil {
-			return nil, readErr
+	var location string
+	var startErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		startReq, err := http.NewRequestWithContext(ctx, method, startURL, bytes.NewReader(encoded))
+		if err != nil {
+			return nil, fmt.Errorf("build resumable request: %w", err)
 		}
-		return nil, newAPIError(startResponse, body)
+		startReq.Header.Set("Accept", "application/json")
+		startReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
+		startReq.Header.Set("X-Upload-Content-Type", contentType)
+		startReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(size, 10))
+		if c.UserAgent != "" {
+			startReq.Header.Set("User-Agent", c.UserAgent)
+		}
+		startResponse, err := c.HTTP.Do(startReq)
+		if err != nil {
+			startErr = err
+		} else if startResponse.StatusCode >= 200 && startResponse.StatusCode < 300 {
+			location = strings.TrimSpace(startResponse.Header.Get("Location"))
+			_ = startResponse.Body.Close()
+			startErr = nil
+			break
+		} else {
+			body, readErr := io.ReadAll(startResponse.Body)
+			_ = startResponse.Body.Close()
+			if readErr != nil {
+				startErr = readErr
+			} else {
+				startErr = newAPIError(startResponse, body)
+			}
+		}
+		if !retryableUploadError(startErr) || attempt == 3 {
+			return nil, startErr
+		}
+		if err := waitRetry(ctx, retryAfter(startErr, attempt)); err != nil {
+			return nil, err
+		}
 	}
-	location := strings.TrimSpace(startResponse.Header.Get("Location"))
-	_ = startResponse.Body.Close()
 	if location == "" {
 		return nil, errors.New("Drive did not return a resumable upload session URL")
 	}
@@ -198,12 +211,17 @@ func (c *Client) ResumableUploadReader(ctx context.Context, method, endpoint str
 		return c.uploadChunk(ctx, location, contentType, nil, "bytes */0")
 	}
 	const chunkSize = 8 << 20
+	bufSize := int64(chunkSize)
+	if size < bufSize {
+		bufSize = size
+	}
+	chunkBuf := make([]byte, bufSize)
 	for offset := int64(0); offset < size; {
 		chunkLength := int64(chunkSize)
 		if remaining := size - offset; remaining < chunkLength {
 			chunkLength = remaining
 		}
-		chunk := make([]byte, chunkLength)
+		chunk := chunkBuf[:chunkLength]
 		if _, err := io.ReadFull(reader, chunk); err != nil {
 			return nil, fmt.Errorf("read upload chunk at offset %d: %w", offset, err)
 		}
@@ -384,7 +402,14 @@ func (c *Client) doJSONURL(ctx context.Context, method, requestURL string, input
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return err
+			last = err
+			if !IsReadOnlyMethod(method) || !IsRetryableTransport(err) || attempt == maxAttempts-1 {
+				return err
+			}
+			if err := waitRetry(ctx, retryAfter(last, attempt)); err != nil {
+				return err
+			}
+			continue
 		}
 		data, readErr := io.ReadAll(response.Body)
 		_ = response.Body.Close()
@@ -486,11 +511,16 @@ func requestContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // DoStream returns a successful response body to the caller. The caller owns
 // the body and must close it. Error responses are fully consumed and typed.
 func (c *Client) DoStream(ctx context.Context, method, path string, query url.Values) (*http.Response, error) {
+	return c.DoStreamWithHeaders(ctx, method, path, query, nil)
+}
+
+// DoStreamWithHeaders is DoStream with optional request headers such as Range.
+func (c *Client) DoStreamWithHeaders(ctx context.Context, method, path string, query url.Values, headers http.Header) (*http.Response, error) {
 	requestURL, err := c.endpoint(path, query)
 	if err != nil {
 		return nil, fmt.Errorf("build request URL: %w", err)
 	}
-	return c.doStreamURL(ctx, method, requestURL)
+	return c.doStreamURL(ctx, method, requestURL, headers)
 }
 
 func (c *Client) DoStreamAt(ctx context.Context, method, endpoint string, query url.Values) (*http.Response, error) {
@@ -505,10 +535,10 @@ func (c *Client) DoStreamAt(ctx context.Context, method, endpoint string, query 
 		}
 	}
 	u.RawQuery = values.Encode()
-	return c.doStreamURL(ctx, method, u.String())
+	return c.doStreamURL(ctx, method, u.String(), nil)
 }
 
-func (c *Client) doStreamURL(ctx context.Context, method, requestURL string) (*http.Response, error) {
+func (c *Client) doStreamURL(ctx context.Context, method, requestURL string, headers http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
@@ -516,6 +546,11 @@ func (c *Client) doStreamURL(ctx context.Context, method, requestURL string) (*h
 	req.Header.Set("Accept", "application/octet-stream, application/json")
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
+	}
+	for key, values := range headers {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
 	}
 	response, err := c.HTTP.Do(req)
 	if err != nil {
