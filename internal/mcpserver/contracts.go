@@ -32,6 +32,7 @@ func boundedToolContext(ctx context.Context) (context.Context, context.CancelFun
 type toolErrorEnvelope struct {
 	Code              string `json:"code"`
 	Message           string `json:"message"`
+	Hint              string `json:"hint,omitempty"`
 	Retryable         bool   `json:"retryable"`
 	RetryAfterSeconds int64  `json:"retry_after_seconds,omitempty"`
 	Operation         string `json:"operation,omitempty"`
@@ -106,7 +107,7 @@ func classifyToolError(operation string, err error) toolErrorEnvelope {
 		envelope.Code = toolErrorUnavailable
 		envelope.Retryable = true
 	case classifyAPIError(&envelope, err):
-		return envelope
+		// Classified from upstream API status.
 	case errors.Is(err, context.DeadlineExceeded), strings.Contains(lower, "deadline exceeded"):
 		envelope.Code = toolErrorTimeout
 		envelope.Retryable = true
@@ -116,7 +117,7 @@ func classifyToolError(operation string, err error) toolErrorEnvelope {
 		envelope.Code = toolErrorUnavailable
 		envelope.Retryable = true
 	case classifyFallbackError(&envelope, err):
-		return envelope
+		// Classified from fallback policy.
 	case strings.Contains(lower, "unknown outcome") || strings.Contains(lower, "remote mutation outcome"):
 		envelope.Code = toolErrorUnknownWrite
 	case strings.Contains(lower, "approval required"), strings.Contains(lower, "destructive_acknowledged"), strings.Contains(lower, "must be staged"):
@@ -142,7 +143,36 @@ func classifyToolError(operation string, err error) toolErrorEnvelope {
 			envelope.Retryable = true
 		}
 	}
+	if envelope.Hint == "" {
+		envelope.Hint = toolErrorHint(envelope)
+	}
 	return envelope
+}
+
+func toolErrorHint(envelope toolErrorEnvelope) string {
+	switch envelope.Code {
+	case toolErrorInvalidArgument:
+		return "Check the tool inputSchema for required fields, types, and allowed values."
+	case toolErrorApprovalRequired:
+		return "Stage the mutation, call google_write_approve(operation_id) if required, then google_write_commit(operation_id)."
+	case toolErrorRateLimited:
+		if envelope.RetryAfterSeconds > 0 {
+			return fmt.Sprintf("Wait %d seconds before retrying.", envelope.RetryAfterSeconds)
+		}
+		return "Wait briefly and retry with lower concurrency."
+	case toolErrorNotFound:
+		return "Verify the resource ID or operation_id exists and belongs to the active account."
+	case toolErrorPermissionDenied:
+		return "Check OAuth scopes via google_auth_status or confirm the caller owns the staged operation."
+	case toolErrorUnknownWrite:
+		return "Do not automatically replay this mutation; inspect the target Workspace resource first."
+	case toolErrorSchemaUnavailable:
+		return "Retry after hosted schema discovery completes or use an equivalent local tool."
+	case toolErrorTimeout, toolErrorUnavailable:
+		return "Transient backend failure; retry the read or inspect state before re-staging a write."
+	default:
+		return ""
+	}
 }
 
 func classifyAPIError(envelope *toolErrorEnvelope, err error) bool {
@@ -240,7 +270,7 @@ func outputSchemaFor(descriptor registry.LegacyTool) map[string]any {
 				"error":         map[string]any{"type": "string"},
 			},
 			"required":             []string{"authenticated", "backend"},
-			"additionalProperties": true,
+			"additionalProperties": false,
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(descriptor.ReturnType)) {

@@ -26,20 +26,12 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 		if capability.Mutability == "write" {
 			inputSchema = addHostedWriteAcknowledgement(inputSchema)
 		}
-		readOnly := capability.Mutability != "write"
-		destructive := capability.Mutability == "write"
-		openWorld := true
+		annotations := hostedCapabilityAnnotations(title, capability)
 		server.MCP.AddTool(&mcp.Tool{
-			Name:        capability.ProposedName,
-			Title:       title,
-			Description: capability.Notes,
-			Annotations: &mcp.ToolAnnotations{
-				Title:           title,
-				ReadOnlyHint:    readOnly,
-				IdempotentHint:  readOnly,
-				DestructiveHint: &destructive,
-				OpenWorldHint:   &openWorld,
-			},
+			Name:         capability.ProposedName,
+			Title:        title,
+			Description:  capability.Notes,
+			Annotations:  annotations,
 			InputSchema:  inputSchema,
 			OutputSchema: hostedOutputSchema(),
 		}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -47,6 +39,43 @@ func addHostedOnlyTools(server *Server, dispatcher *services.Dispatcher) error {
 		})
 	}
 	return nil
+}
+
+func hostedCapabilityAnnotations(title string, capability registry.UniqueHostedCapability) *mcp.ToolAnnotations {
+	readOnly := capability.Mutability != "write"
+	openWorld := true
+	if readOnly {
+		destructive := false
+		return &mcp.ToolAnnotations{
+			Title:           title,
+			ReadOnlyHint:    true,
+			IdempotentHint:  true,
+			DestructiveHint: &destructive,
+			OpenWorldHint:   &openWorld,
+		}
+	}
+	name := strings.ToLower(strings.TrimSpace(capability.ProposedName))
+	destructive := true
+	idempotent := false
+	for _, additiveToken := range []string{"_create_", "_add_", "_mark_read", "_mark_unread", "_untrash_", "_unmark_"} {
+		if strings.Contains(name, additiveToken) {
+			destructive = false
+			break
+		}
+	}
+	for _, idempotentToken := range []string{"_mark_read", "_mark_unread", "_untrash_", "_unmark_", "_apply_sensitive_"} {
+		if strings.Contains(name, idempotentToken) {
+			idempotent = true
+			break
+		}
+	}
+	return &mcp.ToolAnnotations{
+		Title:           title,
+		ReadOnlyHint:    false,
+		IdempotentHint:  idempotent,
+		DestructiveHint: &destructive,
+		OpenWorldHint:   &openWorld,
+	}
 }
 
 func hostedOutputSchema() map[string]any {

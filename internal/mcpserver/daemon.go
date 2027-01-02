@@ -48,15 +48,15 @@ func (s *Server) HTTPHandler() http.Handler {
 		})
 	}
 	s.daemonTelemetry()
-	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return s.MCP
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:                    true,
 		JSONResponse:                 true,
 		PropagateRequestCancellation: true,
 		MaxRequestBodyBytes:          32 << 20,
-		CrossOriginProtection:        http.NewCrossOriginProtection(),
 	})
+	return http.NewCrossOriginProtection().Handler(handler)
 }
 
 // RunDaemon serves the shared per-user server on a loopback listener. The
@@ -84,16 +84,19 @@ func (s *Server) RunDaemon(ctx context.Context, address string) error {
 	if err != nil {
 		return fmt.Errorf("listen for Google Workspace daemon: %w", err)
 	}
-	mcpHandler := withDaemonControls(s.HTTPHandler())
+	mcpHandler := withLoopbackHostCheck(withDaemonControls(s.HTTPHandler()))
 	if telemetry := s.daemonTelemetry(); telemetry != nil {
 		mcpHandler = telemetry.wrapHTTP(mcpHandler)
 	}
 	fileHandler := s.FileHTTPHandler()
-	mux := http.NewServeMux()
-	mux.Handle("/files/", fileHandler)
-	mux.Handle("/", mcpHandler)
+	authedMux := http.NewServeMux()
+	authedMux.Handle("/files/", fileHandler)
+	authedMux.Handle("/", mcpHandler)
+	outerMux := http.NewServeMux()
+	outerMux.Handle("/favicon.ico", withLoopbackHostCheck(s.FaviconHTTPHandler()))
+	outerMux.Handle("/", daemonAuthHandler(authedMux, token))
 	server := &http.Server{
-		Handler:           daemonAuthHandler(mux, token),
+		Handler:           outerMux,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,
@@ -491,6 +494,9 @@ func shimProtocolVersion(line []byte, negotiated string) string {
 		return value
 	}
 	if value, _ := params["protocolVersion"].(string); value != "" {
+		if method, _ := message["method"].(string); method == "initialize" && strings.Compare(value, "2026-07-28") >= 0 {
+			return ""
+		}
 		return value
 	}
 	return negotiated
