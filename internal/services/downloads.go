@@ -456,6 +456,14 @@ func (d *Dispatcher) calendarSuggestTime(ctx context.Context, args map[string]an
 	if !ok {
 		return nil, errors.New("calendar freebusy response is not an object")
 	}
+	if groups, ok := freebusyMap["groups"].(map[string]any); ok {
+		for groupID, value := range groups {
+			group, _ := value.(map[string]any)
+			if groupErrs, ok := group["errors"].([]any); ok && len(groupErrs) > 0 {
+				return nil, fmt.Errorf("calendar freebusy returned group errors for %q; cannot suggest free times safely", groupID)
+			}
+		}
+	}
 	if calendars, ok := freebusyMap["calendars"].(map[string]any); ok {
 		for calID, value := range calendars {
 			calendar, _ := value.(map[string]any)

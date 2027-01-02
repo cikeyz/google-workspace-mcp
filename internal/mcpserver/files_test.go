@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -422,6 +423,27 @@ func TestDownloadTicketsOwnerBoundAndRange(t *testing.T) {
 	if csp := resp3.Header.Get("Content-Security-Policy"); csp != "sandbox" {
 		t.Fatalf("expected sandbox CSP, got %q", csp)
 	}
+
+	// Office OpenXML documents keep their document MIME type.
+	docxPath := filepath.Join(dir, "spec.docx")
+	if err := os.WriteFile(docxPath, []byte("PK\x03\x04"), 0o600); err != nil {
+		t.Fatalf("write docx: %v", err)
+	}
+	docxMIME := "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	docxToken, _, err := srv.fileTicketsStore().Mint(docxPath, "spec.docx", docxMIME, owner)
+	if err != nil {
+		t.Fatalf("mint docx ticket: %v", err)
+	}
+	req4, _ := http.NewRequest(http.MethodGet, ts.URL+"/files/tickets/"+docxToken, nil)
+	req4.Header.Set("Authorization", "Bearer "+bearer)
+	resp4, err := http.DefaultClient.Do(req4)
+	if err != nil {
+		t.Fatalf("docx ticket get failed: %v", err)
+	}
+	_ = resp4.Body.Close()
+	if ct := resp4.Header.Get("Content-Type"); ct != docxMIME {
+		t.Fatalf("expected DOCX MIME %q preserved, got %q", docxMIME, ct)
+	}
 }
 
 func TestStalledFileUploadRespectsSocketDeadline(t *testing.T) {
@@ -435,22 +457,72 @@ func TestStalledFileUploadRespectsSocketDeadline(t *testing.T) {
 	ts := httptest.NewServer(daemonAuthHandler(srv.FileHTTPHandler(), bearer))
 	defer ts.Close()
 
-	pr, pw := io.Pipe()
-	defer pw.Close()
-
+	// Case 1: chunked stalled upload on a raw TCP socket must receive the
+	// server error promptly on the socket read deadline.
+	conn1, err := net.Dial("tcp", ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial test server (chunked): %v", err)
+	}
+	defer conn1.Close()
+	_ = conn1.SetDeadline(time.Now().Add(3 * time.Second))
 	started := time.Now()
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/files/upload", pr)
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	resp, err := http.DefaultClient.Do(req)
-	if resp != nil {
-		_ = resp.Body.Close()
+	rawChunked := "POST /files/upload HTTP/1.1\r\nHost: " + ts.Listener.Addr().String() + "\r\nAuthorization: Bearer " + bearer + "\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n"
+	if _, err := io.WriteString(conn1, rawChunked); err != nil {
+		t.Fatalf("write stalled chunked request: %v", err)
 	}
-	elapsed := time.Since(started)
-	if err == nil && resp.StatusCode == http.StatusCreated {
-		t.Fatal("expected stalled upload to fail on socket read deadline")
+	resp1Bytes, err1 := io.ReadAll(conn1)
+	elapsed1 := time.Since(started)
+	if err1 != nil {
+		t.Fatalf("read stalled chunked response failed after %v: %v", elapsed1, err1)
 	}
-	if elapsed > 2*time.Second {
-		t.Fatalf("stalled upload did not abort promptly on deadline: took %v", elapsed)
+	if !strings.Contains(string(resp1Bytes), "HTTP/1.1 500") && !strings.Contains(string(resp1Bytes), "HTTP/1.1 408") {
+		t.Fatalf("expected error response for stalled chunked upload, got %q", string(resp1Bytes))
+	}
+	if elapsed1 > 2*time.Second {
+		t.Fatalf("stalled chunked upload did not abort promptly: took %v", elapsed1)
+	}
+
+	// Case 2: small Content-Length (<256 KiB) stalled after 10 bytes on a raw
+	// TCP socket must receive the server error promptly without hanging in
+	// net/http finishRequest body draining.
+	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial test server: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	started2 := time.Now()
+	rawReq := "POST /files/upload HTTP/1.1\r\nHost: " + ts.Listener.Addr().String() + "\r\nAuthorization: Bearer " + bearer + "\r\nContent-Length: 1000\r\n\r\n0123456789"
+	if _, err := io.WriteString(conn, rawReq); err != nil {
+		t.Fatalf("write stalled request: %v", err)
+	}
+	respBytes, err := io.ReadAll(conn)
+	elapsed2 := time.Since(started2)
+	if err != nil {
+		t.Fatalf("read stalled response failed after %v: %v", elapsed2, err)
+	}
+	if !strings.Contains(string(respBytes), "HTTP/1.1 500") && !strings.Contains(string(respBytes), "HTTP/1.1 408") {
+		t.Fatalf("expected error response for stalled Content-Length upload, got %q", string(respBytes))
+	}
+	if elapsed2 > 2*time.Second {
+		t.Fatalf("stalled Content-Length upload hung in body drain: took %v", elapsed2)
+	}
+}
+
+func TestInMemoryManagerDoesNotDeleteBoundUploadBlobs(t *testing.T) {
+	store := services.NewUploadStore(t.TempDir())
+	meta, err := store.Ingest(context.Background(), "owner-1", "bound.bin", "", 5, bytes.NewReader([]byte("bound")))
+	if err != nil {
+		t.Fatalf("ingest failed: %v", err)
+	}
+	if err := store.Bind(meta.ID, "owner-1", "op-durable-1"); err != nil {
+		t.Fatalf("bind failed: %v", err)
+	}
+	dispatcher := services.New(nil)
+	dispatcher.Uploads = store
+	_ = NewWithManagerAndDispatcher(staging.New(staging.DefaultTTL, staging.DefaultCapacity), dispatcher, nil)
+	if _, err := store.Inspect(meta.ID, "owner-1"); err != nil {
+		t.Fatalf("in-memory manager erroneously deleted bound upload blob: %v", err)
 	}
 }
 

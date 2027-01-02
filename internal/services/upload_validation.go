@@ -10,7 +10,10 @@ import (
 )
 
 func isUNCOrDevicePath(path string) bool {
-	return strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, `//`)
+	if len(path) < 2 {
+		return false
+	}
+	return (path[0] == '\\' || path[0] == '/') && (path[1] == '\\' || path[1] == '/')
 }
 
 // openValidatedUploadFile validates path against GOOGLE_UPLOAD_ROOT and opens
@@ -27,6 +30,9 @@ func (d *Dispatcher) openValidatedUploadFile(path string) (*os.File, os.FileInfo
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return nil, nil, 0, "", fmt.Errorf("resolve local_path: %w", err)
+	}
+	if isUNCOrDevicePath(absolute) {
+		return nil, nil, 0, "", errors.New("UNC and device paths are not allowed for local_path")
 	}
 	maxBytes := int64(64 << 20)
 	if configured := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_MAX_BYTES")); configured != "" {
@@ -47,14 +53,14 @@ func (d *Dispatcher) openValidatedUploadFile(path string) (*os.File, os.FileInfo
 		if rootErr != nil {
 			return nil, nil, 0, "", fmt.Errorf("resolve GOOGLE_UPLOAD_ROOT: %w", rootErr)
 		}
-		// Lexical containment check before calling EvalSymlinks on target.
-		lexRel, lexErr := filepath.Rel(absRoot, absolute)
-		lexInAbs := lexErr == nil && lexRel != ".." && !strings.HasPrefix(lexRel, ".."+string(filepath.Separator)) && !filepath.IsAbs(lexRel)
+		// Reject paths lexically outside both absRoot and resolvedRoot BEFORE
+		// calling EvalSymlinks on target so untrusted paths cannot touch the
+		// filesystem or network outside the upload root.
+		if !lexicalWithinRoot(absRoot, absolute) && !lexicalWithinRoot(resolvedRoot, absolute) {
+			return nil, nil, 0, "", errors.New("local_path must be inside GOOGLE_UPLOAD_ROOT")
+		}
 		resolved, evalErr := filepath.EvalSymlinks(absolute)
 		if evalErr != nil {
-			if !lexInAbs {
-				return nil, nil, 0, "", errors.New("local_path must be inside GOOGLE_UPLOAD_ROOT")
-			}
 			return nil, nil, 0, "", fmt.Errorf("resolve local_path symlinks: %w", evalErr)
 		}
 		relative, relErr := filepath.Rel(resolvedRoot, resolved)
@@ -108,6 +114,14 @@ func (d *Dispatcher) openValidatedUploadFile(path string) (*os.File, os.FileInfo
 		return nil, nil, 0, "", fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
 	}
 	return file, info, maxBytes, resolved, nil
+}
+
+func lexicalWithinRoot(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // validateUploadPath resolves and validates the upload boundary once. Stage

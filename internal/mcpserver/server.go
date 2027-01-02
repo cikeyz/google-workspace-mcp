@@ -84,8 +84,14 @@ func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.
 		if dispatcher.Uploads == nil {
 			dispatcher.Uploads = services.NewUploadStore(filepath.Join(state.Resolve(os.Args[0]).Home, "uploads"))
 		}
-		if activeIDs, err := manager.ActiveOperationIDs(); err == nil {
-			dispatcher.Uploads.Reconcile(activeIDs)
+		if manager.HasDurableStore() {
+			if activeIDs, err := manager.ActiveOperationIDs(); err == nil {
+				dispatcher.Uploads.Reconcile(activeIDs)
+			}
+		} else {
+			// In-memory or unreadable managers only purge expired unbound blobs,
+			// never deleting bound blobs owned by durable staged operations.
+			dispatcher.Uploads.Reconcile(nil)
 		}
 		manager.SetOnRemove(func(op staging.Operation) {
 			cleanupStagedUploadBlob(dispatcher, op)

@@ -362,3 +362,21 @@ func TestFileBridgeRefusesUnauthenticatedDaemonForLocalFileRead(t *testing.T) {
 		t.Fatalf("expected 401 when daemon did not confirm bearer auth, got %d", resp.StatusCode)
 	}
 }
+
+func TestParseResumeContentRangeStrict(t *testing.T) {
+	if end, total, ok := parseResumeContentRange("bytes 100-199/200", 100, 200); !ok || end != 199 || total != 200 {
+		t.Fatalf("expected valid range, got end=%d total=%d ok=%v", end, total, ok)
+	}
+	for _, bad := range []string{
+		"bytes 100-199/*",
+		"bytes 100-199",
+		"bytes 100-99/200",
+		"bytes 100-200/200",
+		"bytes 101-199/200",
+		"bytes 100-199/250",
+	} {
+		if _, _, ok := parseResumeContentRange(bad, 100, 200); ok {
+			t.Fatalf("expected %q to be rejected", bad)
+		}
+	}
+}

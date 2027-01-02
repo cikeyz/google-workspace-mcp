@@ -286,6 +286,15 @@ func (m *Manager) SetOnRemove(fn func(Operation)) {
 	m.onRemove = fn
 }
 
+// HasDurableStore reports whether the manager is backed by a durable state
+// file that loaded cleanly. In-memory managers return false so they never
+// trigger destructive reconciliation against another process's upload blobs.
+func (m *Manager) HasDurableStore() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return strings.TrimSpace(m.storePath) != "" && m.stateErr == nil
+}
+
 // ActiveOperationIDs returns the set of operation IDs currently stored in the
 // manager, including failed and unknown operations retained for inspection.
 // If durable state failed to load, it returns that error so callers never treat

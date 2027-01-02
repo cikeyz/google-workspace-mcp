@@ -227,13 +227,17 @@ func withFileTransferControls(next http.Handler) http.Handler {
 		}
 		defer cancel()
 		// Enforce socket-level read/write deadlines so stalled clients cannot
-		// hold a file-transfer slot indefinitely past the transfer timeout.
+		// hold a file-transfer slot or keep-alive handler goroutine past timeout.
+		// Do not clear ReadDeadline on return: net/http resets read deadlines
+		// before the next keep-alive request, whereas clearing it early causes
+		// finishRequest() body draining to block forever on stalled uploads.
 		rc := http.NewResponseController(w)
 		_ = rc.SetReadDeadline(deadline)
-		_ = rc.SetWriteDeadline(deadline)
+		_ = rc.SetWriteDeadline(deadline.Add(2 * time.Second))
 		defer func() {
-			_ = rc.SetReadDeadline(time.Time{})
-			_ = rc.SetWriteDeadline(time.Time{})
+			if ctx.Err() == nil {
+				_ = rc.SetWriteDeadline(time.Time{})
+			}
 		}()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -573,16 +577,21 @@ func (s *Server) handleFileTicketDownload(w http.ResponseWriter, r *http.Request
 
 func safeTicketContentType(mimeType string) string {
 	lower := strings.ToLower(strings.TrimSpace(mimeType))
+	if semi := strings.IndexByte(lower, ';'); semi >= 0 {
+		lower = strings.TrimSpace(lower[:semi])
+	}
 	if lower == "" {
 		return "application/octet-stream"
 	}
-	// Never serve active web documents (HTML, SVG, XML, scripts) inline under
-	// the daemon origin even with attachment + sandbox headers.
+	// Never serve active web documents (HTML, SVG, raw XML, scripts) inline
+	// under the daemon origin, while preserving Office openxml formats.
 	if strings.Contains(lower, "html") ||
 		strings.Contains(lower, "svg") ||
-		strings.Contains(lower, "xml") ||
 		strings.Contains(lower, "javascript") ||
-		strings.Contains(lower, "ecmascript") {
+		strings.Contains(lower, "ecmascript") ||
+		lower == "text/xml" ||
+		lower == "application/xml" ||
+		strings.HasSuffix(lower, "+xml") {
 		return "application/octet-stream"
 	}
 	return mimeType

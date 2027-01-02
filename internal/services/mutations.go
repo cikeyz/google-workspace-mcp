@@ -308,7 +308,7 @@ func onlyLegacyArgs(args map[string]any, allowed ...string) bool {
 		allowedSet[name] = struct{}{}
 	}
 	for name, value := range args {
-		if value == nil {
+		if value == nil || strings.HasPrefix(name, "__") {
 			continue
 		}
 		if _, ok := allowedSet[name]; !ok {

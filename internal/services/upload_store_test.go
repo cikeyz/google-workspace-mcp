@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
 )
 
 func TestUploadStoreLifecycleAndIsolation(t *testing.T) {
@@ -97,5 +99,46 @@ func TestUploadStoreLimitsAndChecksumRejection(t *testing.T) {
 	}
 	if _, err := store.Ingest(context.Background(), "daemon:alice", "ok2.bin", "", 8, bytes.NewReader(make([]byte, 8))); err == nil {
 		t.Fatal("expected spool quota overflow to fail")
+	}
+}
+
+func TestUploadValidationRejectsMixedSlashUNC(t *testing.T) {
+	d := New(nil)
+	for _, root := range []string{"", t.TempDir()} {
+		t.Setenv("GOOGLE_UPLOAD_ROOT", root)
+		for _, candidate := range []string{`\\127.0.0.1\C$\Windows\win.ini`, `//127.0.0.1/C$/Windows/win.ini`, `\/127.0.0.1/C$/Windows/win.ini`, `/\127.0.0.1\C$\Windows\win.ini`} {
+			if _, _, _, _, err := d.openValidatedUploadFile(candidate); err == nil || !strings.Contains(err.Error(), "UNC") {
+				t.Fatalf("root=%q path=%q: expected UNC rejection, got %v", root, candidate, err)
+			}
+		}
+	}
+}
+
+func TestHostedMutationArgsIgnoresInternalStagedKeys(t *testing.T) {
+	cases := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"google_calendar_delete", map[string]any{"calendar_id": "primary", "event_id": "e1", "__staged_snapshot_hash": "abc"}},
+		{"google_calendar_patch", map[string]any{"calendar_id": "primary", "event_id": "e1", "summary": "New", "__staged_snapshot_hash": "abc"}},
+		{"google_calendar_respond", map[string]any{"calendar_id": "primary", "event_id": "e1", "response": "accepted", "__staged_snapshot_hash": "abc"}},
+		{"google_tasks_delete", map[string]any{"tasklist_id": "tl1", "task_id": "t1", "__staged_snapshot_hash": "abc"}},
+		{"google_drive_comment_reply", map[string]any{"file_id": "f1", "comment_id": "c1", "content": "ok", "__staged_file_snapshot_hash": "abc"}},
+		{"google_sheets_insert_dimension", map[string]any{"spreadsheet_id": "s1", "sheet_id": 0, "dimension": "ROWS", "start_index": 1, "end_index": 2, "__staged_snapshot_hash": "abc"}},
+	}
+	for _, tc := range cases {
+		if _, ok := hostedMutationArgs(tc.tool, tc.args); !ok {
+			t.Fatalf("hostedMutationArgs(%s) rejected internal __staged_* key", tc.tool)
+		}
+	}
+}
+
+func TestBuildRehydratedRevalidatorFailsClosedWithoutBaseline(t *testing.T) {
+	d := New(googleapi.New(nil))
+	if _, _, err := d.BuildRehydratedRevalidator(context.Background(), "google_calendar_delete", map[string]any{"calendar_id": "primary", "event_id": "e1"}); err == nil {
+		t.Fatal("expected missing baseline to fail closed on rehydration")
+	}
+	if _, _, err := d.BuildRehydratedRevalidator(context.Background(), "google_drive_trash", map[string]any{"file_id": "f1"}); err == nil {
+		t.Fatal("expected missing Drive baseline to fail closed on rehydration")
 	}
 }

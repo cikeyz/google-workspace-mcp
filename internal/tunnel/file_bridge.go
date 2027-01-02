@@ -301,7 +301,10 @@ func (h *fileBridgeHandler) handleDownload(w http.ResponseWriter, r *http.Reques
 	_ = resp.Body.Close()
 
 	// Resume interrupted binary Drive downloads via Range header when supported.
-	resumed := false
+	expectedTotal := meta.Size
+	if expectedTotal < 0 && meta.ContentLength >= 0 {
+		expectedTotal = meta.ContentLength
+	}
 	for attempt := 0; streamErr != nil && meta.SupportsRange && written > 0 && written <= maxBytes && attempt < maxDownloadResumeRetries; attempt++ {
 		if r.Context().Err() != nil {
 			break
@@ -312,14 +315,21 @@ func (h *fileBridgeHandler) handleDownload(w http.ResponseWriter, r *http.Reques
 			streamErr = resumeErr
 			continue
 		}
-		if resumeResp.StatusCode != http.StatusPartialContent || !validResumeContentRange(resumeResp.Header.Get("Content-Range"), written, meta.Size) {
+		rangeEnd, rangeTotal, rangeOK := parseResumeContentRange(resumeResp.Header.Get("Content-Range"), written, expectedTotal)
+		if resumeResp.StatusCode != http.StatusPartialContent || !rangeOK {
 			_ = resumeResp.Body.Close()
 			break
 		}
-		resumed = true
+		if expectedTotal < 0 {
+			expectedTotal = rangeTotal
+		}
 		n, copyErr := copyBoundedStream(writer, resumeResp.Body, maxBytes-written+1)
 		_ = resumeResp.Body.Close()
 		written += n
+		if copyErr == nil && written != rangeEnd+1 {
+			streamErr = fmt.Errorf("resumed range ended at %d bytes, expected %d", written, rangeEnd+1)
+			continue
+		}
 		streamErr = copyErr
 	}
 
@@ -334,12 +344,12 @@ func (h *fileBridgeHandler) handleDownload(w http.ResponseWriter, r *http.Reques
 		writeBridgeToolError(w, rpcID, params.Name, fmt.Errorf("download exceeds maxDownloadMiB (%d bytes)", maxBytes))
 		return
 	}
-	if !resumed && meta.ContentLength >= 0 && written != meta.ContentLength {
-		writeBridgeToolError(w, rpcID, params.Name, fmt.Errorf("downloaded file truncated: expected %d bytes from Content-Length, got %d", meta.ContentLength, written))
+	if expectedTotal >= 0 && !meta.Exported && params.Name != "google_gmail_attachment_download" && written != expectedTotal {
+		writeBridgeToolError(w, rpcID, params.Name, fmt.Errorf("downloaded file truncated: expected %d bytes, got %d", expectedTotal, written))
 		return
 	}
-	if meta.Size >= 0 && !meta.Exported && params.Name != "google_gmail_attachment_download" && written != meta.Size {
-		writeBridgeToolError(w, rpcID, params.Name, fmt.Errorf("downloaded file truncated: expected %d bytes, got %d", meta.Size, written))
+	if meta.Exported && meta.ContentLength >= 0 && written != meta.ContentLength {
+		writeBridgeToolError(w, rpcID, params.Name, fmt.Errorf("exported file truncated: expected %d bytes, got %d", meta.ContentLength, written))
 		return
 	}
 
@@ -590,14 +600,14 @@ func (h *fileBridgeHandler) openLocalUploadFile(rawPath string) (*os.File, os.Fi
 	}
 	// Reject UNC and Windows device paths BEFORE touching the filesystem so
 	// prompt-injected paths cannot trigger outbound SMB authentication.
-	if strings.HasPrefix(rawPath, `\\`) || strings.HasPrefix(rawPath, `//`) {
+	if isBridgeUNCOrDevicePath(rawPath) {
 		return nil, nil, "", errors.New("UNC and device paths are not allowed for local uploads")
 	}
 	absPath, err := filepath.Abs(rawPath)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("resolve local source path: %w", err)
 	}
-	if strings.HasPrefix(absPath, `\\`) || strings.HasPrefix(absPath, `//`) {
+	if isBridgeUNCOrDevicePath(absPath) {
 		return nil, nil, "", errors.New("UNC and device paths are not allowed for local uploads")
 	}
 
@@ -762,29 +772,45 @@ func decodeDownloadMeta(encoded string) (bridgeDownloadMeta, error) {
 	return meta, nil
 }
 
-func validResumeContentRange(header string, expectedStart, expectedTotal int64) bool {
-	header = strings.TrimSpace(header)
-	if !strings.HasPrefix(header, "bytes ") {
+func isBridgeUNCOrDevicePath(path string) bool {
+	if len(path) < 2 {
 		return false
 	}
+	return (path[0] == '\\' || path[0] == '/') && (path[1] == '\\' || path[1] == '/')
+}
+
+func parseResumeContentRange(header string, expectedStart, expectedTotal int64) (int64, int64, bool) {
+	header = strings.TrimSpace(header)
+	if !strings.HasPrefix(header, "bytes ") {
+		return 0, 0, false
+	}
 	spec := strings.TrimPrefix(header, "bytes ")
-	rangePart := spec
-	if slash := strings.IndexByte(spec, '/'); slash > 0 {
-		rangePart = spec[:slash]
-		totalPart := strings.TrimSpace(spec[slash+1:])
-		if expectedTotal >= 0 && totalPart != "*" {
-			total, err := strconv.ParseInt(totalPart, 10, 64)
-			if err != nil || total != expectedTotal {
-				return false
-			}
-		}
+	slash := strings.IndexByte(spec, '/')
+	if slash <= 0 {
+		return 0, 0, false
+	}
+	rangePart := strings.TrimSpace(spec[:slash])
+	totalPart := strings.TrimSpace(spec[slash+1:])
+	if totalPart == "" || totalPart == "*" {
+		return 0, 0, false
+	}
+	total, err := strconv.ParseInt(totalPart, 10, 64)
+	if err != nil || total <= 0 {
+		return 0, 0, false
+	}
+	if expectedTotal >= 0 && total != expectedTotal {
+		return 0, 0, false
 	}
 	dash := strings.IndexByte(rangePart, '-')
 	if dash <= 0 {
-		return false
+		return 0, 0, false
 	}
-	start, err := strconv.ParseInt(strings.TrimSpace(rangePart[:dash]), 10, 64)
-	return err == nil && start == expectedStart
+	start, err1 := strconv.ParseInt(strings.TrimSpace(rangePart[:dash]), 10, 64)
+	end, err2 := strconv.ParseInt(strings.TrimSpace(rangePart[dash+1:]), 10, 64)
+	if err1 != nil || err2 != nil || start != expectedStart || end < start || end >= total {
+		return 0, 0, false
+	}
+	return end, total, true
 }
 
 func copyBoundedStream(dst io.Writer, src io.Reader, limit int64) (int64, error) {

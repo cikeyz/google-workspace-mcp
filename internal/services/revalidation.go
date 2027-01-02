@@ -270,28 +270,32 @@ type localFileSnapshot struct {
 	SHA256  string
 }
 
-func snapshotLocalFile(path string) (localFileSnapshot, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return localFileSnapshot{}, err
-	}
-	defer file.Close()
-	stat, err := file.Stat()
-	if err != nil {
-		return localFileSnapshot{}, err
-	}
+func snapshotFileHandle(file *os.File, stat os.FileInfo, maxBytes int64) (localFileSnapshot, error) {
 	if !stat.Mode().IsRegular() {
 		return localFileSnapshot{}, errors.New("local_path must reference a regular file")
 	}
 	digest := sha256.New()
-	if _, err := io.Copy(digest, file); err != nil {
+	var written int64
+	var err error
+	if maxBytes > 0 {
+		written, err = io.Copy(digest, io.LimitReader(file, maxBytes+1))
+	} else {
+		written, err = io.Copy(digest, file)
+	}
+	if err != nil {
 		return localFileSnapshot{}, err
 	}
-	return localFileSnapshot{Size: stat.Size(), ModTime: stat.ModTime().UnixNano(), SHA256: hex.EncodeToString(digest.Sum(nil))}, nil
+	if maxBytes > 0 && written > maxBytes {
+		return localFileSnapshot{}, fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
+	}
+	if written != stat.Size() {
+		return localFileSnapshot{}, errors.New("local file changed while reading for staging")
+	}
+	return localFileSnapshot{Size: written, ModTime: stat.ModTime().UnixNano(), SHA256: hex.EncodeToString(digest.Sum(nil))}, nil
 }
 
-func (snapshot localFileSnapshot) verify(path string) error {
-	actual, err := snapshotLocalFile(path)
+func (snapshot localFileSnapshot) verifyHandle(file *os.File, stat os.FileInfo, maxBytes int64) error {
+	actual, err := snapshotFileHandle(file, stat, maxBytes)
 	if err != nil {
 		return err
 	}
@@ -346,7 +350,7 @@ func (d *Dispatcher) buildUploadRevalidator(ctx context.Context, args map[string
 		}
 		checks = []string{"staged upload blob owner, size, and SHA-256 unchanged"}
 	} else {
-		resolved, _, _, err := d.validateUploadPath(path)
+		file, info, maxBytes, _, err := d.openValidatedUploadFile(path)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -359,7 +363,8 @@ func (d *Dispatcher) buildUploadRevalidator(ctx context.Context, args map[string
 			if !hasPersistedModTime {
 				// If an older state file only persisted size and SHA-256, verify
 				// content integrity without requiring modtime equality.
-				actual, snapErr := snapshotLocalFile(resolved)
+				actual, snapErr := snapshotFileHandle(file, info, maxBytes)
+				_ = file.Close()
 				if snapErr != nil {
 					return nil, nil, snapErr
 				}
@@ -367,10 +372,13 @@ func (d *Dispatcher) buildUploadRevalidator(ctx context.Context, args map[string
 					return nil, nil, errors.New("local file changed since staging; stage the write again")
 				}
 				localSnap.ModTime = actual.ModTime
+			} else {
+				_ = file.Close()
 			}
 		} else {
 			var snapErr error
-			localSnap, snapErr = snapshotLocalFile(resolved)
+			localSnap, snapErr = snapshotFileHandle(file, info, maxBytes)
+			_ = file.Close()
 			if snapErr != nil {
 				return nil, nil, snapErr
 			}
@@ -426,12 +434,14 @@ func (d *Dispatcher) buildUploadRevalidator(ctx context.Context, args map[string
 				return errors.New("staged upload blob changed since staging; stage the write again")
 			}
 		} else {
-			resolved, _, _, err := d.validateUploadPath(path)
+			file, info, maxBytes, _, err := d.openValidatedUploadFile(path)
 			if err != nil {
 				return err
 			}
-			if err := localSnap.verify(resolved); err != nil {
-				return err
+			verifyErr := localSnap.verifyHandle(file, info, maxBytes)
+			_ = file.Close()
+			if verifyErr != nil {
+				return verifyErr
 			}
 		}
 		if fileSnapshot != nil {
