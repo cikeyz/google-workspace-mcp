@@ -79,16 +79,21 @@ func (s *Server) RunDaemon(ctx context.Context, address string) error {
 	if s.Dispatcher != nil {
 		s.Dispatcher.RequireUploadRoot = true
 	}
+	s.daemonMode = true
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return fmt.Errorf("listen for Google Workspace daemon: %w", err)
 	}
-	handler := withDaemonControls(s.HTTPHandler())
+	mcpHandler := withDaemonControls(s.HTTPHandler())
 	if telemetry := s.daemonTelemetry(); telemetry != nil {
-		handler = telemetry.wrapHTTP(handler)
+		mcpHandler = telemetry.wrapHTTP(mcpHandler)
 	}
+	fileHandler := s.FileHTTPHandler()
+	mux := http.NewServeMux()
+	mux.Handle("/files/", fileHandler)
+	mux.Handle("/", mcpHandler)
 	server := &http.Server{
-		Handler:           daemonAuthHandler(handler, token),
+		Handler:           daemonAuthHandler(mux, token),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    1 << 20,

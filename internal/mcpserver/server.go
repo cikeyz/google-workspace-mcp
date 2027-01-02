@@ -7,12 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/auth"
 	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
+	"github.com/cikeyz/google-workspace-mcp/internal/registry"
 	"github.com/cikeyz/google-workspace-mcp/internal/services"
 	"github.com/cikeyz/google-workspace-mcp/internal/staging"
 	"github.com/cikeyz/google-workspace-mcp/internal/state"
@@ -23,15 +25,18 @@ import (
 var Version = version.Value
 
 type Server struct {
-	MCP           *mcp.Server
-	Staged        *staging.Manager
-	Dispatcher    *services.Dispatcher
-	Exposure      ExposureProfile
-	AuthError     string
-	AuthCheck     func(context.Context) error
-	InitError     error
-	telemetryOnce sync.Once
-	telemetry     *daemonTelemetry
+	MCP             *mcp.Server
+	Staged          *staging.Manager
+	Dispatcher      *services.Dispatcher
+	Exposure        ExposureProfile
+	AuthError       string
+	AuthCheck       func(context.Context) error
+	InitError       error
+	daemonMode      bool
+	telemetryOnce   sync.Once
+	telemetry       *daemonTelemetry
+	fileTicketsOnce sync.Once
+	fileTickets     *fileTicketStore
 }
 
 func (s *Server) daemonTelemetry() *daemonTelemetry {
@@ -76,10 +81,39 @@ func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.
 		manager.SetApprovalPolicy(staging.ApprovalPolicyFromEnv())
 	}
 	if dispatcher != nil {
+		if dispatcher.Uploads == nil {
+			dispatcher.Uploads = services.NewUploadStore(filepath.Join(state.Resolve(os.Args[0]).Home, "uploads"))
+		}
+		dispatcher.Uploads.Reconcile(manager.ActiveOperationIDs())
+		manager.SetOnRemove(func(op staging.Operation) {
+			cleanupStagedUploadBlob(dispatcher, op)
+		})
 		manager.SetRehydrator(func(ctx context.Context, op staging.Operation) (func(context.Context) (any, error), func(context.Context) error, error) {
+			if manifest, mErr := registry.Load(); mErr == nil {
+				for _, capability := range manifest.HostedBoundary.UniqueHostedOnlyCapabilities {
+					if capability.ProposedName == op.Tool {
+						capCopy := capability
+						applyArgs := make(map[string]any, len(op.Args))
+						for key, value := range op.Args {
+							if key != "destructive_acknowledged" && key != "idempotency_key" {
+								applyArgs[key] = value
+							}
+						}
+						apply := func(applyCtx context.Context) (any, error) {
+							return dispatcher.CallHostedCapability(applyCtx, capCopy, applyArgs)
+						}
+						return apply, nil, nil
+					}
+				}
+			}
 			args := make(map[string]any, len(op.Args))
 			for key, value := range op.Args {
 				args[key] = value
+			}
+			if op.Owner != "" {
+				if rawSource, _ := args["source"].(string); services.IsUploadURI(rawSource) {
+					args["__upload_owner"] = op.Owner
+				}
 			}
 			revalidate, _, err := dispatcher.BuildRevalidator(ctx, op.Tool, args)
 			if err != nil {
@@ -126,6 +160,7 @@ func defaultDispatcher() (*services.Dispatcher, error, func(context.Context) err
 		cancel()
 	}
 	dispatcher := services.NewWithHosted(client, hostedRouter)
+	dispatcher.Uploads = services.NewUploadStore(filepath.Join(paths.Home, "uploads"))
 	dispatcher.RequireUploadRoot = true
 	return dispatcher, nil, func(ctx context.Context) error {
 		_, err := source.Token()

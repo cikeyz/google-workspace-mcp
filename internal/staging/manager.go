@@ -187,6 +187,7 @@ type Manager struct {
 	stateErr    error
 	policy      ApprovalPolicy
 	rehydrate   func(context.Context, Operation) (func(context.Context) (any, error), func(context.Context) error, error)
+	onRemove    func(Operation)
 	auditMu     sync.Mutex
 }
 
@@ -276,6 +277,37 @@ func (m *Manager) SetRehydrator(rehydrate func(context.Context, Operation) (func
 	m.rehydrate = rehydrate
 }
 
+// SetOnRemove registers a cleanup callback invoked after an operation is
+// permanently removed via cancel, successful commit, or TTL expiry. Operations
+// retained after a failed or unknown commit do not trigger this callback.
+func (m *Manager) SetOnRemove(fn func(Operation)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onRemove = fn
+}
+
+// ActiveOperationIDs returns the set of operation IDs currently stored in the
+// manager, including failed and unknown operations retained for inspection.
+func (m *Manager) ActiveOperationIDs() map[string]struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.normalizeLocked()
+	ids := make(map[string]struct{}, len(m.operations))
+	for id := range m.operations {
+		ids[id] = struct{}{}
+	}
+	return ids
+}
+
+func notifyRemoved(fn func(Operation), ops []Operation) {
+	if fn == nil || len(ops) == 0 {
+		return
+	}
+	for _, op := range ops {
+		fn(op)
+	}
+}
+
 // Stage records an operation without invoking its Apply callback or touching a
 // remote service.
 func (m *Manager) Stage(op Operation) (StageEnvelope, error) {
@@ -283,15 +315,21 @@ func (m *Manager) Stage(op Operation) (StageEnvelope, error) {
 		return StageEnvelope{}, errors.New("tool is required")
 	}
 
+	var purged []Operation
+	var onRemove func(Operation)
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer func() {
+		m.mu.Unlock()
+		notifyRemoved(onRemove, purged)
+	}()
 
 	m.normalizeLocked()
 	if m.stateErr != nil {
 		return StageEnvelope{}, fmt.Errorf("staging state unavailable: %w", m.stateErr)
 	}
 	now := m.nowTime()
-	m.purgeLocked(now)
+	purged = m.purgeLocked(now)
+	onRemove = m.onRemove
 	op.Owner = strings.TrimSpace(op.Owner)
 	op.IdempotencyKey = strings.TrimSpace(op.IdempotencyKey)
 	if key := strings.TrimSpace(op.IdempotencyKey); key != "" {
@@ -343,11 +381,17 @@ func (m *Manager) Stage(op Operation) (StageEnvelope, error) {
 // single-user behavior and returns only ownerless operations.
 func (m *Manager) List(owners ...string) ListEnvelope {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.normalizeLocked()
-	m.purgeLocked(m.nowTime())
+	if m.stateErr != nil {
+		m.mu.Unlock()
+		return ListEnvelope{Operations: []ListedOperation{}}
+	}
+	purged := m.purgeLocked(m.nowTime())
+	onRemove := m.onRemove
 	owner := optionalOwner(owners)
-	_ = m.persistLocked()
+	if len(purged) > 0 {
+		_ = m.persistLocked()
+	}
 
 	result := make([]ListedOperation, 0, len(m.operations))
 	for _, id := range m.order {
@@ -372,6 +416,8 @@ func (m *Manager) List(owners ...string) ListEnvelope {
 			Approval:       op.Approval,
 		})
 	}
+	m.mu.Unlock()
+	notifyRemoved(onRemove, purged)
 	return ListEnvelope{Operations: result}
 }
 
@@ -381,47 +427,74 @@ func (m *Manager) Cancel(id string, owners ...string) (CancelEnvelope, error) {
 
 func (m *Manager) CancelAs(id, owner string) (CancelEnvelope, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.normalizeLocked()
-	m.purgeLocked(m.nowTime())
+	purged := m.purgeLocked(m.nowTime())
+	onRemove := m.onRemove
 	op, ok := m.operations[id]
 	if !ok {
+		m.mu.Unlock()
+		notifyRemoved(onRemove, purged)
 		return CancelEnvelope{}, ErrNotFound
 	}
 	if !sameOwner(op.Owner, owner) {
+		m.mu.Unlock()
+		notifyRemoved(onRemove, purged)
 		return CancelEnvelope{}, ErrOwner
 	}
 	if m.committing[id] {
+		m.mu.Unlock()
+		notifyRemoved(onRemove, purged)
 		return CancelEnvelope{}, ErrInProgress
 	}
 	m.removeLocked(id)
 	if err := m.persistLocked(); err != nil {
 		m.operations[id] = op
 		m.order = append(m.order, id)
+		m.mu.Unlock()
+		notifyRemoved(onRemove, purged)
 		return CancelEnvelope{}, fmt.Errorf("persist cancellation: %w", err)
 	}
+	m.mu.Unlock()
+	notifyRemoved(onRemove, append(purged, op))
 	_ = m.auditEvent("write_cancelled", map[string]any{"operation_id": op.ID, "tool": op.Tool})
 	return CancelEnvelope{Cancelled: true, OperationID: id, Tool: op.Tool, IdempotencyKey: op.IdempotencyKey, State: "cancelled"}, nil
 }
 
 func (m *Manager) Approve(id, owner string) (StageEnvelope, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.normalizeLocked()
-	m.purgeLocked(m.nowTime())
-	_ = m.persistLocked()
+	if m.stateErr != nil {
+		m.mu.Unlock()
+		return StageEnvelope{}, fmt.Errorf("staging state unavailable: %w", m.stateErr)
+	}
+	purged := m.purgeLocked(m.nowTime())
+	onRemove := m.onRemove
 	op, ok := m.operations[id]
 	if !ok {
+		if len(purged) > 0 {
+			_ = m.persistLocked()
+		}
+		m.mu.Unlock()
+		notifyRemoved(onRemove, purged)
 		return StageEnvelope{}, ErrNotFound
 	}
 	if !sameOwner(op.Owner, owner) {
+		if len(purged) > 0 {
+			_ = m.persistLocked()
+		}
+		m.mu.Unlock()
+		notifyRemoved(onRemove, purged)
 		return StageEnvelope{}, ErrOwner
 	}
 	op.Approval = ApprovalGranted
 	m.operations[id] = op
 	if err := m.persistLocked(); err != nil {
+		m.mu.Unlock()
+		notifyRemoved(onRemove, purged)
 		return StageEnvelope{}, fmt.Errorf("persist approval: %w", err)
 	}
+	m.mu.Unlock()
+	notifyRemoved(onRemove, purged)
 	_ = m.auditEvent("write_approved", map[string]any{"operation_id": op.ID, "tool": op.Tool})
 	return stageEnvelope(op), nil
 }
@@ -445,11 +518,13 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 		m.mu.Unlock()
 		return CommitEnvelope{OperationID: id, Error: "staging state unavailable: " + m.stateErr.Error()}, nil
 	}
-	m.purgeLocked(m.nowTime())
+	purged := m.purgeLocked(m.nowTime())
+	onRemove := m.onRemove
 	op, ok := m.operations[id]
 	if !ok {
 		_ = m.persistLocked()
 		m.mu.Unlock()
+		notifyRemoved(onRemove, purged)
 		return CommitEnvelope{}, ErrNotFound
 	}
 	commitBase := func(state string) CommitEnvelope {
@@ -528,13 +603,26 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 		}
 	}
 	if op.Apply == nil && m.rehydrate != nil {
-		apply, revalidate, rehydrateErr := m.rehydrate(ctx, op)
+		rehydrate := m.rehydrate
+		m.committing[id] = true
+		m.mu.Unlock()
+		apply, revalidate, rehydrateErr := rehydrate(ctx, op)
+		m.mu.Lock()
+		delete(m.committing, id)
 		if rehydrateErr != nil {
 			m.mu.Unlock()
+			notifyRemoved(onRemove, purged)
 			result := commitBase(operationState(op))
 			result.Error = "operation could not be restored: " + rehydrateErr.Error()
 			return result, nil
 		}
+		currentOp, stillExists := m.operations[id]
+		if !stillExists {
+			m.mu.Unlock()
+			notifyRemoved(onRemove, purged)
+			return CommitEnvelope{}, ErrNotFound
+		}
+		op = currentOp
 		op.Apply = apply
 		op.Revalidate = revalidate
 		rehydrated = true
@@ -628,6 +716,11 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 		m.operations[id] = current
 	}
 	m.mu.Unlock()
+	if err == nil && persistErr == nil {
+		notifyRemoved(onRemove, append(purged, op))
+	} else {
+		notifyRemoved(onRemove, purged)
+	}
 	if err != nil {
 		envelope := commitBase("failed")
 		envelope.Error = err.Error()
@@ -1041,12 +1134,14 @@ func (m *Manager) uniqueIDLocked(candidate string) string {
 	}
 }
 
-func (m *Manager) purgeLocked(now time.Time) {
+func (m *Manager) purgeLocked(now time.Time) []Operation {
 	if m.ttl <= 0 {
-		return
+		return nil
 	}
+	var purged []Operation
 	for id, op := range m.operations {
 		if !now.Before(op.StagedAt.Add(m.ttl)) {
+			purged = append(purged, op)
 			delete(m.operations, id)
 		}
 	}
@@ -1056,7 +1151,7 @@ func (m *Manager) purgeLocked(now time.Time) {
 		}
 	}
 	if len(m.order) == 0 {
-		return
+		return purged
 	}
 	kept := m.order[:0]
 	for _, id := range m.order {
@@ -1065,6 +1160,7 @@ func (m *Manager) purgeLocked(now time.Time) {
 		}
 	}
 	m.order = kept
+	return purged
 }
 
 func (m *Manager) removeLocked(id string) {

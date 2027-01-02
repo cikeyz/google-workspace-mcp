@@ -30,7 +30,11 @@ func (d *Dispatcher) validateUploadPath(path string) (string, os.FileInfo, int64
 		return "", nil, 0, errors.New("GOOGLE_UPLOAD_ROOT is required for uploads")
 	}
 	if root != "" {
-		resolvedRoot, rootErr := filepath.EvalSymlinks(root)
+		absRoot, absErr := filepath.Abs(root)
+		if absErr != nil {
+			return "", nil, 0, fmt.Errorf("resolve GOOGLE_UPLOAD_ROOT: %w", absErr)
+		}
+		resolvedRoot, rootErr := filepath.EvalSymlinks(absRoot)
 		if rootErr != nil {
 			return "", nil, 0, fmt.Errorf("resolve GOOGLE_UPLOAD_ROOT: %w", rootErr)
 		}
@@ -48,7 +52,7 @@ func (d *Dispatcher) validateUploadPath(path string) (string, os.FileInfo, int64
 	}
 	maxBytes := int64(64 << 20)
 	if configured := strings.TrimSpace(os.Getenv("GOOGLE_UPLOAD_MAX_BYTES")); configured != "" {
-		if parsed, parseErr := strconv.ParseInt(configured, 10, 64); parseErr == nil && parsed > 0 {
+		if parsed, parseErr := strconv.ParseInt(configured, 10, 64); parseErr == nil && parsed > 0 && parsed <= maxDownloadLimit {
 			maxBytes = parsed
 		}
 	}

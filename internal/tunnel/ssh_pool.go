@@ -171,15 +171,23 @@ func RunWithConfig(ctx context.Context, cfg Config, log *FileLogger) error {
 			allLanes = append(allLanes, lane)
 		}
 
-		proxyHandle, err := StartHTTPProxy(runCtx, spec.Name, spec.LocalPort, func() []ProxyLane {
+		proxyOpts := ProxyOptions{
+			FileBridge:   spec.FileBridge,
+			BlockedPaths: []string{cfg.IdentityFile, knownHostsPath},
+		}
+		proxyHandle, err := StartHTTPProxyWithOptions(runCtx, spec.Name, spec.LocalPort, func() []ProxyLane {
 			return proxyLanes
-		}, log)
+		}, proxyOpts, log)
 		if err != nil {
 			log.Printf("%s: %v", spec.Name, err)
 			return err
 		}
 		proxies = append(proxies, proxyHandle)
-		log.Printf("%s: proxy listening on 127.0.0.1:%d (%d SSH lane(s))", spec.Name, spec.LocalPort, spec.PoolSize)
+		if spec.FileBridge != nil && spec.FileBridge.Enabled {
+			log.Printf("%s: proxy listening on 127.0.0.1:%d (%d SSH lane(s), fileBridge enabled)", spec.Name, spec.LocalPort, spec.PoolSize)
+		} else {
+			log.Printf("%s: proxy listening on 127.0.0.1:%d (%d SSH lane(s))", spec.Name, spec.LocalPort, spec.PoolSize)
+		}
 
 		for _, lane := range lanes {
 			l := lane
@@ -383,7 +391,7 @@ func (l *sshLane) runLoop(ctx context.Context) {
 			return
 		}
 
-		client, started, fatalAuth, err := l.connectSerialized(ctx)
+		client, lastRead, started, fatalAuth, err := l.connectSerialized(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -411,8 +419,8 @@ func (l *sshLane) runLoop(ctx context.Context) {
 
 		appTr := &http.Transport{
 			DialContext:           dialRemote,
-			MaxIdleConns:          8,
-			MaxIdleConnsPerHost:   8,
+			MaxIdleConns:          32,
+			MaxIdleConnsPerHost:   32,
 			MaxConnsPerHost:       64,
 			IdleConnTimeout:       idleSocketTimeout,
 			ResponseHeaderTimeout: l.spec.ResponseHeaderTimeout,
@@ -465,7 +473,7 @@ func (l *sshLane) runLoop(ctx context.Context) {
 		sessWG.Add(2)
 		go func() {
 			defer sessWG.Done()
-			l.runKeepAlive(sessCtx, client)
+			l.runKeepAlive(sessCtx, client, lastRead)
 		}()
 		go func() {
 			defer sessWG.Done()
@@ -509,27 +517,56 @@ func (l *sshLane) invalidateSession(gen uint64, sess *laneSession) {
 	_ = sess.client.Close()
 }
 
-// connectSerialized acquires the context-cancellable auth semaphore across SSH
-// authentication and error classification so a broken key or host key cannot
-// burst past fail2ban.
-func (l *sshLane) connectSerialized(ctx context.Context) (*ssh.Client, time.Time, bool, error) {
-	if err := l.authGate.Acquire(ctx); err != nil {
-		return nil, time.Time{}, false, err
-	}
-	defer l.authGate.Release()
+// activityConn wraps a net.Conn and records the timestamp of every successful
+// Read so SSH keepalive liveness does not falsely kill an active bulk transfer.
+type activityConn struct {
+	net.Conn
+	lastRead *atomic.Int64
+}
 
+func (c *activityConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.lastRead != nil {
+		c.lastRead.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// connectSerialized dials the WebSocket transport concurrently and acquires the
+// auth semaphore only around the SSH handshake and error classification so a
+// broken key or host key cannot burst past fail2ban without serializing TLS/WS.
+func (l *sshLane) connectSerialized(ctx context.Context) (*ssh.Client, *atomic.Int64, time.Time, bool, error) {
 	if l.authGate.IsHalted() {
-		return nil, time.Time{}, false, errors.New("auth halted")
+		return nil, nil, time.Time{}, false, errors.New("auth halted")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, time.Time{}, false, err
+		return nil, nil, time.Time{}, false, err
 	}
 
 	started := time.Now()
 	wsConn, err := l.dialTransport(ctx)
 	if err != nil {
-		return nil, started, false, err
+		return nil, nil, started, false, err
 	}
+
+	if err := l.authGate.Acquire(ctx); err != nil {
+		_ = wsConn.Close()
+		return nil, nil, started, false, err
+	}
+	defer l.authGate.Release()
+
+	if l.authGate.IsHalted() {
+		_ = wsConn.Close()
+		return nil, nil, started, false, errors.New("auth halted")
+	}
+	if err := ctx.Err(); err != nil {
+		_ = wsConn.Close()
+		return nil, nil, started, false, err
+	}
+
+	lastRead := &atomic.Int64{}
+	lastRead.Store(time.Now().UnixNano())
+	trackedConn := &activityConn{Conn: wsConn, lastRead: lastRead}
 
 	sshCfg := &ssh.ClientConfig{
 		User:              l.cfg.SSHUser,
@@ -547,10 +584,10 @@ func (l *sshLane) connectSerialized(ctx context.Context) (*ssh.Client, time.Time
 	}
 	resCh := make(chan sshResult, 1)
 	go func() {
-		_ = wsConn.SetDeadline(time.Now().Add(sshHandshakeTimeout))
-		c, ch, r, err := ssh.NewClientConn(wsConn, l.hostKeyAddr, sshCfg)
+		_ = trackedConn.SetDeadline(time.Now().Add(sshHandshakeTimeout))
+		c, ch, r, err := ssh.NewClientConn(trackedConn, l.hostKeyAddr, sshCfg)
 		if err == nil {
-			_ = wsConn.SetDeadline(time.Time{})
+			_ = trackedConn.SetDeadline(time.Time{})
 		}
 		resCh <- sshResult{conn: c, chans: ch, reqs: r, err: err}
 	}()
@@ -566,29 +603,29 @@ func (l *sshLane) connectSerialized(ctx context.Context) (*ssh.Client, time.Time
 		if late := <-resCh; late.err == nil && late.conn != nil {
 			_ = late.conn.Close()
 		}
-		return nil, started, false, fmt.Errorf("ssh handshake timed out after %s", sshHandshakeTimeout)
+		return nil, nil, started, false, fmt.Errorf("ssh handshake timed out after %s", sshHandshakeTimeout)
 	case <-ctx.Done():
 		_ = wsConn.Close()
 		if late := <-resCh; late.err == nil && late.conn != nil {
 			_ = late.conn.Close()
 		}
-		return nil, started, false, ctx.Err()
+		return nil, nil, started, false, ctx.Err()
 	}
 
 	if res.err != nil {
 		_ = wsConn.Close()
 		if isFatalAuthError(res.err) {
 			l.authGate.Halt()
-			return nil, started, true, res.err
+			return nil, nil, started, true, res.err
 		}
-		return nil, started, false, res.err
+		return nil, nil, started, false, res.err
 	}
 	if err := ctx.Err(); err != nil {
 		_ = res.conn.Close()
-		return nil, started, false, err
+		return nil, nil, started, false, err
 	}
 
-	return ssh.NewClient(res.conn, res.chans, res.reqs), started, false, nil
+	return ssh.NewClient(res.conn, res.chans, res.reqs), lastRead, started, false, nil
 }
 
 func isFatalAuthError(err error) bool {
@@ -611,48 +648,66 @@ func isFatalAuthError(err error) bool {
 	return strings.Contains(msg, "unable to authenticate") ||
 		strings.Contains(msg, "Too many authentication failures") ||
 		strings.Contains(msg, "Max auth tries exceeded") ||
-		strings.Contains(msg, "ssh: disconnect, reason 2") ||
 		strings.Contains(msg, "no common algorithm for host key") ||
 		strings.Contains(msg, "host key mismatch") ||
 		strings.Contains(msg, "knownhosts:")
 }
 
-func (l *sshLane) runKeepAlive(ctx context.Context, client *ssh.Client) {
+func (l *sshLane) runKeepAlive(ctx context.Context, client *ssh.Client, lastRead *atomic.Int64) {
 	ticker := time.NewTicker(sshKeepAliveInterval)
 	defer ticker.Stop()
 
 	const keepAliveTimeout = sshKeepAliveInterval * sshKeepAliveMaxMissed
+	recentlyActive := func(window time.Duration) bool {
+		if lastRead == nil {
+			return false
+		}
+		last := lastRead.Load()
+		return last > 0 && time.Since(time.Unix(0, last)) < window
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if recentlyActive(sshKeepAliveInterval) {
+				continue
+			}
 			done := make(chan error, 1)
 			go func() {
 				_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
 				done <- err
 			}()
 
-			timer := time.NewTimer(keepAliveTimeout)
-			select {
-			case err := <-done:
-				timer.Stop()
-				if err != nil {
-					if ctx.Err() == nil {
-						l.log.Printf("%s: keepalive failed (%v); closing ssh", l.id, err)
-						_ = client.Close()
+			for {
+				timer := time.NewTimer(keepAliveTimeout)
+				select {
+				case err := <-done:
+					timer.Stop()
+					if err != nil {
+						if ctx.Err() == nil {
+							l.log.Printf("%s: keepalive failed (%v); closing ssh", l.id, err)
+							_ = client.Close()
+						}
+						return
 					}
+					goto nextTick
+				case <-timer.C:
+					if recentlyActive(keepAliveTimeout) {
+						// Active inbound bytes prove the SSH transport is alive even
+						// while a large transfer saturates the channel window.
+						continue
+					}
+					l.log.Printf("%s: keepalive timed out after %s with no inbound bytes; closing ssh", l.id, keepAliveTimeout)
+					_ = client.Close()
+					<-done
+					return
+				case <-ctx.Done():
+					timer.Stop()
 					return
 				}
-			case <-timer.C:
-				l.log.Printf("%s: keepalive timed out after %s; closing ssh", l.id, keepAliveTimeout)
-				_ = client.Close()
-				<-done
-				return
-			case <-ctx.Done():
-				timer.Stop()
-				return
 			}
+		nextTick:
 		}
 	}
 }

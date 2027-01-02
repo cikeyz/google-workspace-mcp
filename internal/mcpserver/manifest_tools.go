@@ -123,53 +123,10 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema, outputSchema m
 				return toolErrorFor(name, idempotencyErr), nil
 			}
 			owner := requestOwner(request)
-			if err := dispatcher.ValidateMutationArguments(name, arguments); err != nil {
-				server.Staged.AuditToolCall(name, "validation", "invalid_arguments", false)
-				return toolErrorFor(name, err), nil
+			envelope, stageErr := stageManifestWrite(ctx, server, dispatcher, descriptor, arguments, owner, idempotencyKey)
+			if stageErr != nil {
+				return toolErrorFor(name, stageErr), nil
 			}
-			previewArguments := make(map[string]any, len(arguments))
-			for key, value := range arguments {
-				previewArguments[key] = value
-			}
-			backendArguments := make(map[string]any, len(arguments))
-			for key, value := range arguments {
-				if key != "idempotency_key" {
-					backendArguments[key] = value
-				}
-			}
-			if dispatcher.API != nil && (name == "google_drive_upload" || name == "google_drive_create_file") {
-				allocatedID, allocationErr := dispatcher.AllocateDriveFileID(ctx)
-				if allocationErr != nil {
-					server.Staged.AuditToolCall(name, "google_rest", "allocation_failed", false)
-					return toolErrorFor(name, fmt.Errorf("reserve Drive file ID: %w", allocationErr)), nil
-				}
-				backendArguments["__allocated_file_id"] = allocatedID
-				previewArguments["__allocated_file_id"] = allocatedID
-			}
-			apply := func(applyCtx context.Context) (any, error) {
-				return dispatcher.Apply(applyCtx, name, backendArguments)
-			}
-			revalidate, revalidationChecks, err := dispatcher.BuildRevalidator(ctx, name, backendArguments)
-			if err != nil {
-				server.Staged.AuditToolCall(name, "validation", "revalidation_unavailable", false)
-				return toolErrorFor(name, err), nil
-			}
-			envelope, err := server.Staged.Stage(staging.Operation{
-				Tool:           name,
-				Args:           backendArguments,
-				Preview:        map[string]any{"tool": name, "arguments": previewArguments},
-				Checks:         append(append([]string{"no remote mutation performed at stage"}, descriptor.StagedWrite.SafetyInvariants...), revalidationChecks...),
-				Risk:           mutationRisk(descriptor),
-				Owner:          owner,
-				IdempotencyKey: idempotencyKey,
-				Apply:          apply,
-				Revalidate:     revalidate,
-			})
-			if err != nil {
-				server.Staged.AuditToolCall(name, "staging", "stage_failed", false)
-				return toolErrorFor(name, err), nil
-			}
-			server.Staged.AuditToolCall(name, "staging", "staged", true)
 			return toolResultWithSchema(name, outputSchema, envelope), nil
 		}
 		value, callErr := dispatcher.Call(ctx, name, arguments)
@@ -177,9 +134,92 @@ func manifestHandler(descriptor registry.LegacyTool, inputSchema, outputSchema m
 			server.Staged.AuditToolCall(name, executionBackendFromError(callErr), "call_failed", false)
 			return toolErrorFor(name, callErr), nil
 		}
+		if name == "google_drive_download" || name == "google_drive_revision_download" || name == "google_gmail_attachment_download" {
+			attachDownloadTicket(server, requestOwner(request), value)
+		}
 		server.Staged.AuditToolCall(name, executionBackend(value), "called", true)
 		return toolResultWithSchema(name, outputSchema, value), nil
 	}
+}
+
+func stageManifestWrite(ctx context.Context, server *Server, dispatcher *services.Dispatcher, descriptor registry.LegacyTool, arguments map[string]any, owner, idempotencyKey string) (staging.StageEnvelope, error) {
+	name := descriptor.Name
+	cleaned := stripInternalKeys(arguments)
+	if err := dispatcher.ValidateMutationArguments(name, cleaned); err != nil {
+		server.Staged.AuditToolCall(name, "validation", "invalid_arguments", false)
+		return staging.StageEnvelope{}, err
+	}
+	previewArguments := make(map[string]any, len(cleaned))
+	for key, value := range cleaned {
+		previewArguments[key] = value
+	}
+	backendArguments := make(map[string]any, len(cleaned))
+	for key, value := range cleaned {
+		if key != "idempotency_key" {
+			backendArguments[key] = value
+		}
+	}
+	var boundUploadID string
+	if name == "google_drive_upload" || name == "google_drive_replace_content" {
+		if rawSource, _ := backendArguments["source"].(string); services.IsUploadURI(rawSource) {
+			id, err := services.ParseUploadID(rawSource)
+			if err != nil {
+				server.Staged.AuditToolCall(name, "validation", "invalid_arguments", false)
+				return staging.StageEnvelope{}, err
+			}
+			boundUploadID = id
+			backendArguments["__upload_owner"] = owner
+		}
+	}
+	// Validate upload files/blobs and capture revalidation snapshots BEFORE
+	// reserving a Drive file ID so rejected writes never leak Drive IDs.
+	revalidate, revalidationChecks, err := dispatcher.BuildRevalidator(ctx, name, backendArguments)
+	if err != nil {
+		server.Staged.AuditToolCall(name, "validation", "revalidation_unavailable", false)
+		return staging.StageEnvelope{}, err
+	}
+	if sha, ok := backendArguments["__staged_sha256"].(string); ok && sha != "" {
+		previewArguments["sha256"] = sha
+	}
+	if size, ok := backendArguments["__staged_size"]; ok && size != nil {
+		previewArguments["size"] = size
+	}
+	if dispatcher.API != nil && (name == "google_drive_upload" || name == "google_drive_create_file") {
+		allocatedID, allocationErr := dispatcher.AllocateDriveFileID(ctx)
+		if allocationErr != nil {
+			server.Staged.AuditToolCall(name, "google_rest", "allocation_failed", false)
+			return staging.StageEnvelope{}, fmt.Errorf("reserve Drive file ID: %w", allocationErr)
+		}
+		backendArguments["__allocated_file_id"] = allocatedID
+		previewArguments["__allocated_file_id"] = allocatedID
+	}
+	apply := func(applyCtx context.Context) (any, error) {
+		return dispatcher.Apply(applyCtx, name, backendArguments)
+	}
+	envelope, err := server.Staged.Stage(staging.Operation{
+		Tool:           name,
+		Args:           backendArguments,
+		Preview:        map[string]any{"tool": name, "arguments": previewArguments},
+		Checks:         append(append([]string{"no remote mutation performed at stage"}, descriptor.StagedWrite.SafetyInvariants...), revalidationChecks...),
+		Risk:           mutationRisk(descriptor),
+		Owner:          owner,
+		IdempotencyKey: idempotencyKey,
+		Apply:          apply,
+		Revalidate:     revalidate,
+	})
+	if err != nil {
+		server.Staged.AuditToolCall(name, "staging", "stage_failed", false)
+		return staging.StageEnvelope{}, err
+	}
+	if boundUploadID != "" && dispatcher.Uploads != nil {
+		if bindErr := dispatcher.Uploads.Bind(boundUploadID, owner, envelope.OperationID); bindErr != nil {
+			_, _ = server.Staged.CancelAs(envelope.OperationID, owner)
+			server.Staged.AuditToolCall(name, "staging", "stage_failed", false)
+			return staging.StageEnvelope{}, fmt.Errorf("bind staged upload blob: %w", bindErr)
+		}
+	}
+	server.Staged.AuditToolCall(name, "staging", "staged", true)
+	return envelope, nil
 }
 
 // normalizeCompatibilityArguments keeps the old Drive spellings usable for

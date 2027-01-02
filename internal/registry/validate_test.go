@@ -96,3 +96,22 @@ func TestValidateOutputChecksJSONRepresentation(t *testing.T) {
 		t.Fatal("invalid output accepted")
 	}
 }
+
+func TestValidateInputEnumRejectsTypeConfusion(t *testing.T) {
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"level": map[string]any{"enum": []any{1, 2, 3}},
+			"flag":  map[string]any{"enum": []any{true}},
+		},
+	}
+	if err := ValidateInput(schema, map[string]any{"level": 2, "flag": true}); err != nil {
+		t.Fatalf("valid enum rejected: %v", err)
+	}
+	if err := ValidateInput(schema, map[string]any{"level": "2"}); err == nil {
+		t.Fatal("string '2' bypassed integer enum")
+	}
+	if err := ValidateInput(schema, map[string]any{"flag": "true"}); err == nil {
+		t.Fatal("string 'true' bypassed boolean enum")
+	}
+}

@@ -330,5 +330,5 @@ func jsonEqual(left, right any) bool {
 			return leftNumber == rightNumber
 		}
 	}
-	return strings.TrimSpace(fmt.Sprint(left)) == strings.TrimSpace(fmt.Sprint(right))
+	return false
 }

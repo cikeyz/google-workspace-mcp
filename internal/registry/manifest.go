@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 )
 
 //go:embed manifest.json
@@ -202,9 +203,18 @@ func RawManifestJSON() []byte {
 	return out
 }
 
-// Load parses and validates the embedded compatibility manifest.
+var (
+	cachedManifestOnce sync.Once
+	cachedManifest     *Manifest
+	cachedManifestErr  error
+)
+
+// Load returns the validated embedded compatibility manifest, parsed once.
 func Load() (*Manifest, error) {
-	return Parse(rawManifestJSON)
+	cachedManifestOnce.Do(func() {
+		cachedManifest, cachedManifestErr = Parse(rawManifestJSON)
+	})
+	return cachedManifest, cachedManifestErr
 }
 
 // Parse unmarshals and validates manifest JSON bytes.

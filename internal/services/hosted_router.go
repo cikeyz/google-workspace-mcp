@@ -204,15 +204,28 @@ func cloneSchema(input map[string]any) map[string]any {
 	if input == nil {
 		return nil
 	}
-	data, err := json.Marshal(input)
-	if err != nil {
-		return nil
+	out := make(map[string]any, len(input))
+	for k, v := range input {
+		out[k] = cloneSchemaValue(v)
 	}
-	var output map[string]any
-	if err := json.Unmarshal(data, &output); err != nil {
-		return nil
+	return out
+}
+
+func cloneSchemaValue(v any) any {
+	switch typed := v.(type) {
+	case map[string]any:
+		return cloneSchema(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = cloneSchemaValue(item)
+		}
+		return out
+	case []string:
+		return append([]string(nil), typed...)
+	default:
+		return v
 	}
-	return output
 }
 
 func (r *HostedRouter) Descriptor(name string) (registry.LegacyTool, bool) {
@@ -666,7 +679,7 @@ func (r *HostedRouter) callClient(ctx context.Context, client *hosted.Client, me
 		}
 	}
 	response, err := client.Call(ctx, method, params, hosted.RequestMetadata{})
-	if endpoint != "" {
+	if endpoint != "" && (err == nil || !errors.Is(ctx.Err(), context.Canceled)) {
 		r.recordCircuit(endpoint, err)
 	}
 	return response, err
@@ -717,7 +730,7 @@ func (r *HostedRouter) recordCircuit(endpoint string, err error) {
 }
 
 func transientHostedError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
