@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cikeyz/google-workspace-mcp/internal/googleapi"
 	"github.com/cikeyz/google-workspace-mcp/internal/services"
@@ -394,6 +395,87 @@ func TestDownloadTicketsOwnerBoundAndRange(t *testing.T) {
 	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 for another owner's ticket, got %d", resp2.StatusCode)
+	}
+
+	// Untrusted HTML attachment is forced to octet-stream + attachment + CSP sandbox.
+	htmlPath := filepath.Join(dir, "evil.html")
+	if err := os.WriteFile(htmlPath, []byte("<script>alert(1)</script>"), 0o600); err != nil {
+		t.Fatalf("write html: %v", err)
+	}
+	htmlToken, _, err := srv.fileTicketsStore().Mint(htmlPath, "evil.html", "text/html", owner)
+	if err != nil {
+		t.Fatalf("mint html ticket: %v", err)
+	}
+	req3, _ := http.NewRequest(http.MethodGet, ts.URL+"/files/tickets/"+htmlToken, nil)
+	req3.Header.Set("Authorization", "Bearer "+bearer)
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatalf("html ticket get failed: %v", err)
+	}
+	_ = resp3.Body.Close()
+	if ct := resp3.Header.Get("Content-Type"); ct != "application/octet-stream" {
+		t.Fatalf("expected octet-stream for HTML ticket, got %q", ct)
+	}
+	if cd := resp3.Header.Get("Content-Disposition"); !strings.HasPrefix(cd, "attachment;") {
+		t.Fatalf("expected attachment Content-Disposition, got %q", cd)
+	}
+	if csp := resp3.Header.Get("Content-Security-Policy"); csp != "sandbox" {
+		t.Fatalf("expected sandbox CSP, got %q", csp)
+	}
+}
+
+func TestStalledFileUploadRespectsSocketDeadline(t *testing.T) {
+	t.Setenv("GOOGLE_WORKSPACE_MCP_FILE_TIMEOUT", "250ms")
+	t.Setenv("GOOGLE_WORKSPACE_MCP_MAX_FILE_CONCURRENCY", "1")
+
+	dispatcher := services.New(nil)
+	dispatcher.Uploads = services.NewUploadStore(t.TempDir())
+	srv := NewWithManagerAndDispatcher(staging.New(staging.DefaultTTL, staging.DefaultCapacity), dispatcher, nil)
+	const bearer = "stall-test-token"
+	ts := httptest.NewServer(daemonAuthHandler(srv.FileHTTPHandler(), bearer))
+	defer ts.Close()
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	started := time.Now()
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/files/upload", pr)
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := http.DefaultClient.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	elapsed := time.Since(started)
+	if err == nil && resp.StatusCode == http.StatusCreated {
+		t.Fatal("expected stalled upload to fail on socket read deadline")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("stalled upload did not abort promptly on deadline: took %v", elapsed)
+	}
+}
+
+func TestCorruptStagingStateDoesNotDeleteBoundUploadBlobs(t *testing.T) {
+	uploadsDir := t.TempDir()
+	store := services.NewUploadStore(uploadsDir)
+	meta, err := store.Ingest(context.Background(), "owner-1", "keep.bin", "", 4, bytes.NewReader([]byte("keep")))
+	if err != nil {
+		t.Fatalf("ingest failed: %v", err)
+	}
+	if err := store.Bind(meta.ID, "owner-1", "op-bound-1"); err != nil {
+		t.Fatalf("bind failed: %v", err)
+	}
+
+	corruptStore := filepath.Join(t.TempDir(), "corrupt.state.json")
+	if err := os.WriteFile(corruptStore, []byte("{broken json"), 0o600); err != nil {
+		t.Fatalf("write corrupt state: %v", err)
+	}
+	mgr := staging.NewWithAuditAndStore(staging.DefaultTTL, staging.DefaultCapacity, "", corruptStore)
+	dispatcher := services.New(nil)
+	dispatcher.Uploads = store
+	_ = NewWithManagerAndDispatcher(mgr, dispatcher, nil)
+
+	if _, err := store.Inspect(meta.ID, "owner-1"); err != nil {
+		t.Fatalf("bound upload blob was erroneously deleted when staging state failed to load: %v", err)
 	}
 }
 

@@ -84,7 +84,9 @@ func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.
 		if dispatcher.Uploads == nil {
 			dispatcher.Uploads = services.NewUploadStore(filepath.Join(state.Resolve(os.Args[0]).Home, "uploads"))
 		}
-		dispatcher.Uploads.Reconcile(manager.ActiveOperationIDs())
+		if activeIDs, err := manager.ActiveOperationIDs(); err == nil {
+			dispatcher.Uploads.Reconcile(activeIDs)
+		}
 		manager.SetOnRemove(func(op staging.Operation) {
 			cleanupStagedUploadBlob(dispatcher, op)
 		})
@@ -115,7 +117,7 @@ func NewWithManagerAndDispatcher(manager *staging.Manager, dispatcher *services.
 					args["__upload_owner"] = op.Owner
 				}
 			}
-			revalidate, _, err := dispatcher.BuildRevalidator(ctx, op.Tool, args)
+			revalidate, _, err := dispatcher.BuildRehydratedRevalidator(ctx, op.Tool, args)
 			if err != nil {
 				return nil, nil, err
 			}

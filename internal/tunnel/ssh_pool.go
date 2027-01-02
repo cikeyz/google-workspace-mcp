@@ -173,7 +173,7 @@ func RunWithConfig(ctx context.Context, cfg Config, log *FileLogger) error {
 
 		proxyOpts := ProxyOptions{
 			FileBridge:   spec.FileBridge,
-			BlockedPaths: []string{cfg.IdentityFile, knownHostsPath},
+			BlockedPaths: []string{cfg.ConfigPath, cfg.IdentityFile, knownHostsPath},
 		}
 		proxyHandle, err := StartHTTPProxyWithOptions(runCtx, spec.Name, spec.LocalPort, func() []ProxyLane {
 			return proxyLanes

@@ -288,15 +288,20 @@ func (m *Manager) SetOnRemove(fn func(Operation)) {
 
 // ActiveOperationIDs returns the set of operation IDs currently stored in the
 // manager, including failed and unknown operations retained for inspection.
-func (m *Manager) ActiveOperationIDs() map[string]struct{} {
+// If durable state failed to load, it returns that error so callers never treat
+// an unreadable state file as an empty set and delete pending upload blobs.
+func (m *Manager) ActiveOperationIDs() (map[string]struct{}, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.normalizeLocked()
+	if m.stateErr != nil {
+		return nil, m.stateErr
+	}
 	ids := make(map[string]struct{}, len(m.operations))
 	for id := range m.operations {
 		ids[id] = struct{}{}
 	}
-	return ids
+	return ids, nil
 }
 
 func notifyRemoved(fn func(Operation), ops []Operation) {
@@ -512,6 +517,12 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var removedOps []Operation
+	var onRemove func(Operation)
+	defer func() {
+		notifyRemoved(onRemove, removedOps)
+	}()
+
 	m.mu.Lock()
 	m.normalizeLocked()
 	if m.stateErr != nil {
@@ -519,12 +530,14 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 		return CommitEnvelope{OperationID: id, Error: "staging state unavailable: " + m.stateErr.Error()}, nil
 	}
 	purged := m.purgeLocked(m.nowTime())
-	onRemove := m.onRemove
+	onRemove = m.onRemove
+	removedOps = append(removedOps, purged...)
 	op, ok := m.operations[id]
 	if !ok {
-		_ = m.persistLocked()
+		if len(purged) > 0 {
+			_ = m.persistLocked()
+		}
 		m.mu.Unlock()
-		notifyRemoved(onRemove, purged)
 		return CommitEnvelope{}, ErrNotFound
 	}
 	commitBase := func(state string) CommitEnvelope {
@@ -611,7 +624,6 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 		delete(m.committing, id)
 		if rehydrateErr != nil {
 			m.mu.Unlock()
-			notifyRemoved(onRemove, purged)
 			result := commitBase(operationState(op))
 			result.Error = "operation could not be restored: " + rehydrateErr.Error()
 			return result, nil
@@ -619,7 +631,6 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 		currentOp, stillExists := m.operations[id]
 		if !stillExists {
 			m.mu.Unlock()
-			notifyRemoved(onRemove, purged)
 			return CommitEnvelope{}, ErrNotFound
 		}
 		op = currentOp
@@ -717,9 +728,7 @@ func (m *Manager) CommitAs(ctx context.Context, id, owner string) (CommitEnvelop
 	}
 	m.mu.Unlock()
 	if err == nil && persistErr == nil {
-		notifyRemoved(onRemove, append(purged, op))
-	} else {
-		notifyRemoved(onRemove, purged)
+		removedOps = append(removedOps, op)
 	}
 	if err != nil {
 		envelope := commitBase("failed")
@@ -1140,6 +1149,9 @@ func (m *Manager) purgeLocked(now time.Time) []Operation {
 	}
 	var purged []Operation
 	for id, op := range m.operations {
+		if m.committing[id] {
+			continue
+		}
 		if !now.Before(op.StagedAt.Add(m.ttl)) {
 			purged = append(purged, op)
 			delete(m.operations, id)

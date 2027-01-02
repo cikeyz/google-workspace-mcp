@@ -219,10 +219,22 @@ func withFileTransferControls(next http.Handler) http.Handler {
 		}
 		ctx := r.Context()
 		cancel := func() {}
-		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-			ctx, cancel = context.WithTimeout(ctx, daemonFileTimeout())
+		deadline, hasDeadline := ctx.Deadline()
+		if !hasDeadline {
+			timeout := daemonFileTimeout()
+			deadline = time.Now().Add(timeout)
+			ctx, cancel = context.WithDeadline(ctx, deadline)
 		}
 		defer cancel()
+		// Enforce socket-level read/write deadlines so stalled clients cannot
+		// hold a file-transfer slot indefinitely past the transfer timeout.
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(deadline)
+		_ = rc.SetWriteDeadline(deadline)
+		defer func() {
+			_ = rc.SetReadDeadline(time.Time{})
+			_ = rc.SetWriteDeadline(time.Time{})
+		}()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -269,7 +281,11 @@ func (s *Server) handleFileAuthCheck(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "file_bridge": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":            true,
+			"file_bridge":   true,
+			"authenticated": httpPrincipal(r) != "",
+		})
 	}
 }
 
@@ -542,16 +558,34 @@ func (s *Server) handleFileTicketDownload(w http.ResponseWriter, r *http.Request
 		writeFileJSONError(w, http.StatusNotFound, "downloaded file unavailable")
 		return
 	}
-	if entry.MIMEType != "" {
-		w.Header().Set("Content-Type", entry.MIMEType)
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	name := filepath.Base(entry.Path)
 	if entry.Name != "" {
 		name = filepath.Base(entry.Name)
 	}
+	safeDispositionName := strings.NewReplacer(`"`, "_", `\`, "_", "\r", "_", "\n", "_").Replace(name)
+	w.Header().Set("Content-Type", safeTicketContentType(entry.MIMEType))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeDispositionName))
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, name, info.ModTime(), file)
+}
+
+func safeTicketContentType(mimeType string) string {
+	lower := strings.ToLower(strings.TrimSpace(mimeType))
+	if lower == "" {
+		return "application/octet-stream"
+	}
+	// Never serve active web documents (HTML, SVG, XML, scripts) inline under
+	// the daemon origin even with attachment + sandbox headers.
+	if strings.Contains(lower, "html") ||
+		strings.Contains(lower, "svg") ||
+		strings.Contains(lower, "xml") ||
+		strings.Contains(lower, "javascript") ||
+		strings.Contains(lower, "ecmascript") {
+		return "application/octet-stream"
+	}
+	return mimeType
 }
 
 func (s *Server) lookupDownloadDescriptor(name string) (registry.LegacyTool, bool) {

@@ -39,7 +39,7 @@ func TestFileBridgeDownloadResumeAndUploadAndStage(t *testing.T) {
 		switch r.URL.Path {
 		case "/files/auth-check":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true}`))
+			_, _ = w.Write([]byte(`{"ok":true,"file_bridge":true,"authenticated":true}`))
 		case "/files/download":
 			call := downloadCalls.Add(1)
 			meta := bridgeDownloadMeta{
@@ -254,5 +254,111 @@ func TestFileBridgeDownloadResumeAndUploadAndStage(t *testing.T) {
 	_ = listResp.Body.Close()
 	if !mcpPassThroughCalled.Load() {
 		t.Fatal("expected tools/list to pass through directly to /mcp")
+	}
+
+	// 6. Non-loopback Host header is rejected locally (DNS rebinding guard).
+	rebindReq, _ := http.NewRequest(http.MethodPost, proxyURL, strings.NewReader(dlBody))
+	rebindReq.Host = "evil.example:8765"
+	rebindReq.Header.Set("Authorization", bearer)
+	rebindResp, err := http.DefaultClient.Do(rebindReq)
+	if err != nil {
+		t.Fatalf("rebind request failed: %v", err)
+	}
+	_ = rebindResp.Body.Close()
+	if rebindResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-loopback Host, got %d", rebindResp.StatusCode)
+	}
+
+	// 7. UNC path is rejected before touching filesystem or network.
+	uncBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+		"params": map[string]any{"name": "google_drive_upload", "arguments": map[string]any{"source": `\\127.0.0.1\share\secret.txt`}},
+	})
+	uncReq, _ := http.NewRequest(http.MethodPost, proxyURL, bytes.NewReader(uncBody))
+	uncReq.Header.Set("Authorization", bearer)
+	uncResp, err := http.DefaultClient.Do(uncReq)
+	if err != nil {
+		t.Fatalf("unc request failed: %v", err)
+	}
+	uncRespBytes, _ := io.ReadAll(uncResp.Body)
+	_ = uncResp.Body.Close()
+	if !strings.Contains(string(uncRespBytes), "UNC") || !strings.Contains(string(uncRespBytes), "isError") {
+		t.Fatalf("expected UNC rejection error, got %s", string(uncRespBytes))
+	}
+
+	// 8. Conflicting idempotency_key in arguments vs _meta is rejected before ingestion.
+	idempBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "google_drive_upload",
+			"arguments": map[string]any{"source": localUpload, "idempotency_key": "key-a"},
+			"_meta":     map[string]any{"idempotency_key": "key-b"},
+		},
+	})
+	idempReq, _ := http.NewRequest(http.MethodPost, proxyURL, bytes.NewReader(idempBody))
+	idempReq.Header.Set("Authorization", bearer)
+	idempResp, err := http.DefaultClient.Do(idempReq)
+	if err != nil {
+		t.Fatalf("idempotency conflict request failed: %v", err)
+	}
+	idempRespBytes, _ := io.ReadAll(idempResp.Body)
+	_ = idempResp.Body.Close()
+	if !strings.Contains(string(idempRespBytes), "must match") || !strings.Contains(string(idempRespBytes), "isError") {
+		t.Fatalf("expected idempotency mismatch error, got %s", string(idempRespBytes))
+	}
+}
+
+func TestFileBridgeRefusesUnauthenticatedDaemonForLocalFileRead(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/files/auth-check" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true,"file_bridge":true,"authenticated":false}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer daemon.Close()
+
+	uploadRoot := t.TempDir()
+	localFile := filepath.Join(uploadRoot, "note.txt")
+	if err := os.WriteFile(localFile, []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	lane := newMockLane("workspace", strings.TrimPrefix(daemon.URL, "http://"), 5*time.Second)
+	defer lane.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	proxy, err := StartHTTPProxyWithOptions(ctx, "workspace", 0, func() []ProxyLane {
+		return []ProxyLane{lane}
+	}, ProxyOptions{
+		FileBridge: &FileBridgeConfig{
+			Enabled:     true,
+			DownloadDir: t.TempDir(),
+			UploadRoots: []string{uploadRoot},
+		},
+	}, NewFileLogger(filepath.Join(t.TempDir(), "tunnel.log")))
+	if err != nil {
+		t.Fatalf("StartHTTPProxyWithOptions failed: %v", err)
+	}
+	defer func() {
+		cancel()
+		proxy.Wait()
+	}()
+
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "google_drive_upload", "arguments": map[string]any{"source": localFile}},
+	})
+	req, _ := http.NewRequest(http.MethodPost, "http://"+proxy.Listener.Addr().String()+"/mcp", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer some-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when daemon did not confirm bearer auth, got %d", resp.StatusCode)
 	}
 }

@@ -20,46 +20,94 @@ import (
 // local REST handlers so hosted tool availability cannot weaken the safety
 // gate.
 func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map[string]any) (func(context.Context) error, []string, error) {
+	return d.buildRevalidator(ctx, tool, args, false)
+}
+
+// BuildRehydratedRevalidator rebuilds a revalidator after daemon restart using
+// only the stage-time baselines persisted in args. It fails closed when a
+// required stage-time baseline is missing rather than capturing current state.
+func (d *Dispatcher) BuildRehydratedRevalidator(ctx context.Context, tool string, args map[string]any) (func(context.Context) error, []string, error) {
+	return d.buildRevalidator(ctx, tool, args, true)
+}
+
+func (d *Dispatcher) buildRevalidator(ctx context.Context, tool string, args map[string]any, rehydrating bool) (func(context.Context) error, []string, error) {
 	if d == nil || d.API == nil {
 		return nil, nil, nil
 	}
 	if strings.HasPrefix(tool, "google_drive_") {
 		if path := driveSourcePath(args); path != "" && (tool == "google_drive_upload" || tool == "google_drive_replace_content") {
-			return d.buildUploadRevalidator(ctx, args, path)
+			return d.buildUploadRevalidator(ctx, args, path, rehydrating)
 		}
 		fileID := stringArg(args, "file_id", "")
 		if tool == "google_drive_share" && fileID != "" {
-			target, err := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
-			if err != nil {
-				return nil, nil, fmt.Errorf("capture Drive target state: %w", err)
-			}
-			permissions, err := d.captureSnapshot(ctx, "google_drive_permissions", map[string]any{"file_id": fileID})
-			if err != nil {
-				return nil, nil, fmt.Errorf("capture Drive permissions state: %w", err)
+			var target resourceSnapshot
+			var permissions resourceSnapshot
+			if rehydrating {
+				fileHash := strings.TrimSpace(stringArg(args, "__staged_file_snapshot_hash", ""))
+				permHash := strings.TrimSpace(stringArg(args, "__staged_permissions_snapshot_hash", ""))
+				if fileHash == "" || permHash == "" {
+					return nil, nil, errors.New("revalidation baseline missing after restart; stage the write again")
+				}
+				target = resourceSnapshot{ContentHash: fileHash}
+				permissions = resourceSnapshot{ContentHash: permHash}
+			} else {
+				var err error
+				target, err = d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
+				if err != nil {
+					return nil, nil, fmt.Errorf("capture Drive target state: %w", err)
+				}
+				permissions, err = d.captureSnapshot(ctx, "google_drive_permissions", map[string]any{"file_id": fileID})
+				if err != nil {
+					return nil, nil, fmt.Errorf("capture Drive permissions state: %w", err)
+				}
+				args["__staged_file_snapshot_hash"] = target.ContentHash
+				args["__staged_permissions_snapshot_hash"] = permissions.ContentHash
 			}
 			return func(revalidateCtx context.Context) error {
-				if err := d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, target); err != nil {
+				if err := d.verifySnapshotHash(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, target); err != nil {
 					return err
 				}
-				return d.verifySnapshot(revalidateCtx, "google_drive_permissions", map[string]any{"file_id": fileID}, permissions)
+				return d.verifySnapshotHash(revalidateCtx, "google_drive_permissions", map[string]any{"file_id": fileID}, permissions)
 			}, []string{"Drive target and permissions unchanged"}, nil
 		}
 		if fileID != "" {
-			snapshot, err := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
-			if err != nil {
-				return nil, nil, fmt.Errorf("capture Drive state: %w", err)
+			var snapshot resourceSnapshot
+			if rehydrating {
+				fileHash := strings.TrimSpace(stringArg(args, "__staged_file_snapshot_hash", ""))
+				if fileHash == "" {
+					return nil, nil, errors.New("revalidation baseline missing after restart; stage the write again")
+				}
+				snapshot = resourceSnapshot{ContentHash: fileHash}
+			} else {
+				var err error
+				snapshot, err = d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
+				if err != nil {
+					return nil, nil, fmt.Errorf("capture Drive state: %w", err)
+				}
+				args["__staged_file_snapshot_hash"] = snapshot.ContentHash
 			}
 			return func(revalidateCtx context.Context) error {
-				return d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, snapshot)
+				return d.verifySnapshotHash(revalidateCtx, "google_drive_get", map[string]any{"file_id": fileID, "full": false}, snapshot)
 			}, []string{"Drive file version, modified time, parents, and MIME type unchanged"}, nil
 		}
 		if parent := stringArg(args, "parent_folder_id", ""); parent != "" {
-			snapshot, err := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": parent, "full": false})
-			if err != nil {
-				return nil, nil, fmt.Errorf("capture Drive parent state: %w", err)
+			var snapshot resourceSnapshot
+			if rehydrating {
+				parentHash := strings.TrimSpace(stringArg(args, "__staged_parent_snapshot_hash", ""))
+				if parentHash == "" {
+					return nil, nil, errors.New("revalidation baseline missing after restart; stage the write again")
+				}
+				snapshot = resourceSnapshot{ContentHash: parentHash}
+			} else {
+				var err error
+				snapshot, err = d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": parent, "full": false})
+				if err != nil {
+					return nil, nil, fmt.Errorf("capture Drive parent state: %w", err)
+				}
+				args["__staged_parent_snapshot_hash"] = snapshot.ContentHash
 			}
 			return func(revalidateCtx context.Context) error {
-				return d.verifySnapshot(revalidateCtx, "google_drive_get", map[string]any{"file_id": parent, "full": false}, snapshot)
+				return d.verifySnapshotHash(revalidateCtx, "google_drive_get", map[string]any{"file_id": parent, "full": false}, snapshot)
 			}, []string{"Drive destination folder unchanged"}, nil
 		}
 	}
@@ -68,12 +116,23 @@ func (d *Dispatcher) BuildRevalidator(ctx context.Context, tool string, args map
 	if getter == "" {
 		return nil, nil, nil
 	}
-	snapshot, err := d.captureSnapshot(ctx, getter, getterArgs)
-	if err != nil {
-		return nil, nil, fmt.Errorf("capture %s state: %w", getter, err)
+	var snapshot resourceSnapshot
+	if rehydrating {
+		snapHash := strings.TrimSpace(stringArg(args, "__staged_snapshot_hash", ""))
+		if snapHash == "" {
+			return nil, nil, errors.New("revalidation baseline missing after restart; stage the write again")
+		}
+		snapshot = resourceSnapshot{ContentHash: snapHash}
+	} else {
+		var err error
+		snapshot, err = d.captureSnapshot(ctx, getter, getterArgs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("capture %s state: %w", getter, err)
+		}
+		args["__staged_snapshot_hash"] = snapshot.ContentHash
 	}
 	return func(revalidateCtx context.Context) error {
-		return d.verifySnapshot(revalidateCtx, getter, getterArgs, snapshot)
+		return d.verifySnapshotHash(revalidateCtx, getter, getterArgs, snapshot)
 	}, fields, nil
 }
 
@@ -242,7 +301,7 @@ func (snapshot localFileSnapshot) verify(path string) error {
 	return nil
 }
 
-func (d *Dispatcher) buildUploadRevalidator(ctx context.Context, args map[string]any, path string) (func(context.Context) error, []string, error) {
+func (d *Dispatcher) buildUploadRevalidator(ctx context.Context, args map[string]any, path string, rehydrating bool) (func(context.Context) error, []string, error) {
 	persistedSHA := strings.TrimSpace(stringArg(args, "__staged_sha256", ""))
 	persistedSize, hasPersistedSize := int64Arg(args, "__staged_size")
 	// Persist nanosecond modtime as a decimal string so JSON float64 decoding
@@ -250,7 +309,10 @@ func (d *Dispatcher) buildUploadRevalidator(ctx context.Context, args map[string
 	persistedModTime, hasPersistedModTime := int64Arg(args, "__staged_modtime")
 	persistedFileHash := strings.TrimSpace(stringArg(args, "__staged_file_snapshot_hash", ""))
 	persistedParentHash := strings.TrimSpace(stringArg(args, "__staged_parent_snapshot_hash", ""))
-	isRehydrating := persistedSHA != "" && hasPersistedSize
+	if rehydrating && (persistedSHA == "" || !hasPersistedSize) {
+		return nil, nil, errors.New("revalidation baseline missing after restart; stage the write again")
+	}
+	isRehydrating := rehydrating || (persistedSHA != "" && hasPersistedSize)
 
 	var (
 		localSnap localFileSnapshot
@@ -326,6 +388,8 @@ func (d *Dispatcher) buildUploadRevalidator(ctx context.Context, args map[string
 	if fileID != "" {
 		if persistedFileHash != "" {
 			fileSnapshot = &resourceSnapshot{ContentHash: persistedFileHash}
+		} else if rehydrating {
+			return nil, nil, errors.New("Drive target revalidation baseline missing after restart; stage the write again")
 		} else {
 			captured, captureErr := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": fileID, "full": false})
 			if captureErr != nil {
@@ -339,6 +403,8 @@ func (d *Dispatcher) buildUploadRevalidator(ctx context.Context, args map[string
 	if parentID != "" {
 		if persistedParentHash != "" {
 			parentSnapshot = &resourceSnapshot{ContentHash: persistedParentHash}
+		} else if rehydrating {
+			return nil, nil, errors.New("Drive destination revalidation baseline missing after restart; stage the write again")
 		} else {
 			captured, captureErr := d.captureSnapshot(ctx, "google_drive_get", map[string]any{"file_id": parentID, "full": false})
 			if captureErr != nil {

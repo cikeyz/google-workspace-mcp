@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -150,6 +151,12 @@ type toolCallParams struct {
 }
 
 func (h *fileBridgeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Reject non-loopback Host headers locally before forwarding or handling
+	// any bridged request so DNS rebinding cannot bypass daemon Host checks.
+	if !isBridgeLoopbackHost(r.Host) {
+		http.Error(w, "non-loopback Host header rejected on loopback proxy", http.StatusForbidden)
+		return
+	}
 	if r.Method != http.MethodPost || (r.URL.Path != "/mcp" && r.URL.Path != "/") {
 		h.next.ServeHTTP(w, r)
 		return
@@ -234,7 +241,7 @@ func (h *fileBridgeHandler) handleDownload(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	resp, err := h.sendBridgeRequest(r.Context(), http.MethodPost, "/files/download", payload, r.Header, "")
+	resp, err := h.sendBridgeRequest(r.Context(), http.MethodPost, "/files/download", payload, r.Host, r.Header, "")
 	if err != nil {
 		writeBridgeToolError(w, rpcID, params.Name, fmt.Errorf("file bridge download request failed: %w", err))
 		return
@@ -243,7 +250,7 @@ func (h *fileBridgeHandler) handleDownload(w http.ResponseWriter, r *http.Reques
 		copyUpstreamErrorResponse(w, resp)
 		return
 	}
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotAcceptable {
 		_ = resp.Body.Close()
 		writeBridgeToolError(w, rpcID, params.Name, errors.New("remote daemon does not support file bridge (/files/download); upgrade the daemon or disable fileBridge"))
 		return
@@ -294,20 +301,22 @@ func (h *fileBridgeHandler) handleDownload(w http.ResponseWriter, r *http.Reques
 	_ = resp.Body.Close()
 
 	// Resume interrupted binary Drive downloads via Range header when supported.
+	resumed := false
 	for attempt := 0; streamErr != nil && meta.SupportsRange && written > 0 && written <= maxBytes && attempt < maxDownloadResumeRetries; attempt++ {
 		if r.Context().Err() != nil {
 			break
 		}
 		rangeHdr := fmt.Sprintf("bytes=%d-", written)
-		resumeResp, resumeErr := h.sendBridgeRequest(r.Context(), http.MethodPost, "/files/download", payload, r.Header, rangeHdr)
+		resumeResp, resumeErr := h.sendBridgeRequest(r.Context(), http.MethodPost, "/files/download", payload, r.Host, r.Header, rangeHdr)
 		if resumeErr != nil {
 			streamErr = resumeErr
 			continue
 		}
-		if resumeResp.StatusCode != http.StatusPartialContent || !validResumeContentRange(resumeResp.Header.Get("Content-Range"), written) {
+		if resumeResp.StatusCode != http.StatusPartialContent || !validResumeContentRange(resumeResp.Header.Get("Content-Range"), written, meta.Size) {
 			_ = resumeResp.Body.Close()
 			break
 		}
+		resumed = true
 		n, copyErr := copyBoundedStream(writer, resumeResp.Body, maxBytes-written+1)
 		_ = resumeResp.Body.Close()
 		written += n
@@ -323,6 +332,10 @@ func (h *fileBridgeHandler) handleDownload(w http.ResponseWriter, r *http.Reques
 	}
 	if written > maxBytes {
 		writeBridgeToolError(w, rpcID, params.Name, fmt.Errorf("download exceeds maxDownloadMiB (%d bytes)", maxBytes))
+		return
+	}
+	if !resumed && meta.ContentLength >= 0 && written != meta.ContentLength {
+		writeBridgeToolError(w, rpcID, params.Name, fmt.Errorf("downloaded file truncated: expected %d bytes from Content-Length, got %d", meta.ContentLength, written))
 		return
 	}
 	if meta.Size >= 0 && !meta.Exported && params.Name != "google_gmail_attachment_download" && written != meta.Size {
@@ -395,8 +408,8 @@ func (h *fileBridgeHandler) handleDownload(w http.ResponseWriter, r *http.Reques
 func (h *fileBridgeHandler) handleUploadAndStage(w http.ResponseWriter, r *http.Request, rpcID json.RawMessage, params toolCallParams) {
 	// Authenticate caller BEFORE touching any local laptop file so an
 	// unauthenticated local process cannot probe or read files through the bridge.
-	if status, body, contentType, ok := h.verifyBearerBeforeFileRead(r.Context(), r.Header); !ok {
-		if status == http.StatusNotFound {
+	if status, body, contentType, ok := h.verifyBearerBeforeFileRead(r.Context(), r.Host, r.Header); !ok {
+		if status == http.StatusNotFound || status == http.StatusMethodNotAllowed || status == http.StatusNotAcceptable {
 			writeBridgeToolError(w, rpcID, params.Name, errors.New("remote daemon does not support file bridge (/files/auth-check); upgrade the daemon or disable fileBridge"))
 			return
 		}
@@ -412,20 +425,19 @@ func (h *fileBridgeHandler) handleUploadAndStage(w http.ResponseWriter, r *http.
 	if args == nil {
 		args = map[string]any{}
 	}
+	idempotencyKey, idempErr := resolveBridgeIdempotencyKey(args, params.Meta)
+	if idempErr != nil {
+		writeBridgeToolError(w, rpcID, params.Name, idempErr)
+		return
+	}
 	srcPath, err := extractBridgeSourcePath(args)
 	if err != nil {
 		writeBridgeToolError(w, rpcID, params.Name, err)
 		return
 	}
-	resolved, info, err := h.validateLocalUploadPath(srcPath)
+	file, info, baseName, err := h.openLocalUploadFile(srcPath)
 	if err != nil {
 		writeBridgeToolError(w, rpcID, params.Name, err)
-		return
-	}
-
-	file, err := os.Open(resolved)
-	if err != nil {
-		writeBridgeToolError(w, rpcID, params.Name, fmt.Errorf("open local file: %w", err))
 		return
 	}
 	defer file.Close()
@@ -458,20 +470,9 @@ func (h *fileBridgeHandler) handleUploadAndStage(w http.ResponseWriter, r *http.
 		}
 		cleanArgs[k] = v
 	}
-	baseName := filepath.Base(resolved)
 	if params.Name == "google_drive_upload" {
 		if existingName, _ := cleanArgs["name"].(string); strings.TrimSpace(existingName) == "" {
 			cleanArgs["name"] = baseName
-		}
-	}
-
-	idempotencyKey := ""
-	if rawKey, ok := cleanArgs["idempotency_key"].(string); ok {
-		idempotencyKey = strings.TrimSpace(rawKey)
-	}
-	if idempotencyKey == "" && params.Meta != nil {
-		if metaKey, ok := params.Meta["idempotency_key"].(string); ok {
-			idempotencyKey = strings.TrimSpace(metaKey)
 		}
 	}
 
@@ -509,7 +510,7 @@ func (h *fileBridgeHandler) handleUploadAndStage(w http.ResponseWriter, r *http.
 		copyUpstreamErrorResponse(w, resp)
 		return
 	}
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotAcceptable {
 		_ = resp.Body.Close()
 		writeBridgeToolError(w, rpcID, params.Name, errors.New("remote daemon does not support file bridge (/files/upload-and-stage); upgrade the daemon or disable fileBridge"))
 		return
@@ -533,27 +534,26 @@ func (h *fileBridgeHandler) handleUploadAndStage(w http.ResponseWriter, r *http.
 	writeBridgeToolResult(w, rpcID, envelope)
 }
 
-func (h *fileBridgeHandler) verifyBearerBeforeFileRead(ctx context.Context, headers http.Header) (int, []byte, string, bool) {
+func (h *fileBridgeHandler) verifyBearerBeforeFileRead(ctx context.Context, host string, headers http.Header) (int, []byte, string, bool) {
 	authHdr := strings.TrimSpace(headers.Get("Authorization"))
-	cacheKey := ""
-	if authHdr != "" {
-		sum := sha256.Sum256([]byte(authHdr))
-		cacheKey = hex.EncodeToString(sum[:])
-		h.authMu.Lock()
-		if exp, ok := h.authCache[cacheKey]; ok && h.now().Before(exp) {
-			h.authMu.Unlock()
-			return http.StatusOK, nil, "", true
-		}
-		h.authMu.Unlock()
+	if !strings.HasPrefix(strings.ToLower(authHdr), "bearer ") || strings.TrimSpace(authHdr[7:]) == "" {
+		return http.StatusUnauthorized, []byte("bearer authentication is required before local file access"), "text/plain; charset=utf-8", false
 	}
+	sum := sha256.Sum256([]byte(authHdr))
+	cacheKey := hex.EncodeToString(sum[:])
+	h.authMu.Lock()
+	if exp, ok := h.authCache[cacheKey]; ok && h.now().Before(exp) {
+		h.authMu.Unlock()
+		return http.StatusOK, nil, "", true
+	}
+	h.authMu.Unlock()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/files/auth-check", nil)
 	if err != nil {
 		return http.StatusInternalServerError, []byte(err.Error()), "text/plain; charset=utf-8", false
 	}
-	if authHdr != "" {
-		req.Header.Set("Authorization", authHdr)
-	}
+	req.Host = host
+	req.Header.Set("Authorization", authHdr)
 	resp, err := h.rt.RoundTrip(req)
 	if err != nil {
 		return http.StatusBadGateway, []byte(fmt.Sprintf("%s: auth check failed (%v)", h.name, err)), "text/plain; charset=utf-8", false
@@ -563,67 +563,115 @@ func (h *fileBridgeHandler) verifyBearerBeforeFileRead(ctx context.Context, head
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, body, resp.Header.Get("Content-Type"), false
 	}
-	if cacheKey != "" {
-		h.authMu.Lock()
-		h.authCache[cacheKey] = h.now().Add(bridgeAuthCacheTTL)
-		h.authMu.Unlock()
+	var authStatus struct {
+		OK            bool `json:"ok"`
+		FileBridge    bool `json:"file_bridge"`
+		Authenticated bool `json:"authenticated"`
 	}
+	if err := json.Unmarshal(body, &authStatus); err != nil || !authStatus.OK || !authStatus.FileBridge {
+		return http.StatusNotFound, []byte("remote daemon does not support file bridge (/files/auth-check)"), "text/plain; charset=utf-8", false
+	}
+	if !authStatus.Authenticated {
+		return http.StatusUnauthorized, []byte("remote daemon did not confirm bearer authentication; refusing local file read"), "text/plain; charset=utf-8", false
+	}
+	h.authMu.Lock()
+	h.authCache[cacheKey] = h.now().Add(bridgeAuthCacheTTL)
+	h.authMu.Unlock()
 	return http.StatusOK, nil, "", true
 }
 
-func (h *fileBridgeHandler) validateLocalUploadPath(rawPath string) (string, os.FileInfo, error) {
+func (h *fileBridgeHandler) openLocalUploadFile(rawPath string) (*os.File, os.FileInfo, string, error) {
 	if len(h.cfg.UploadRoots) == 0 {
-		return "", nil, errors.New("fileBridge.uploadRoots is empty; configure at least one allowed laptop upload root to upload local files")
+		return nil, nil, "", errors.New("fileBridge.uploadRoots is empty; configure at least one allowed laptop upload root to upload local files")
 	}
 	rawPath = strings.TrimSpace(rawPath)
 	if rawPath == "" {
-		return "", nil, errors.New("source or local_path is required")
+		return nil, nil, "", errors.New("source or local_path is required")
+	}
+	// Reject UNC and Windows device paths BEFORE touching the filesystem so
+	// prompt-injected paths cannot trigger outbound SMB authentication.
+	if strings.HasPrefix(rawPath, `\\`) || strings.HasPrefix(rawPath, `//`) {
+		return nil, nil, "", errors.New("UNC and device paths are not allowed for local uploads")
 	}
 	absPath, err := filepath.Abs(rawPath)
 	if err != nil {
-		return "", nil, fmt.Errorf("resolve local source path: %w", err)
+		return nil, nil, "", fmt.Errorf("resolve local source path: %w", err)
 	}
-	resolved, err := filepath.EvalSymlinks(absPath)
-	if err != nil {
-		return "", nil, fmt.Errorf("resolve local source symlinks: %w", err)
+	if strings.HasPrefix(absPath, `\\`) || strings.HasPrefix(absPath, `//`) {
+		return nil, nil, "", errors.New("UNC and device paths are not allowed for local uploads")
 	}
-	for _, blocked := range h.blockedPaths {
-		if pathWithinRoot(blocked, resolved) || samePath(blocked, resolved) {
-			return "", nil, errors.New("local source path points to a protected tunnel file")
-		}
-	}
-	allowed := false
+
+	// Lexical root containment check BEFORE calling EvalSymlinks on target.
+	var matchedRoot string
 	for _, root := range h.cfg.UploadRoots {
-		resolvedRoot, rootErr := filepath.EvalSymlinks(root)
-		if rootErr != nil {
+		absRoot, absErr := filepath.Abs(root)
+		if absErr != nil {
 			continue
 		}
-		if pathWithinRoot(resolvedRoot, resolved) {
-			allowed = true
+		if pathWithinRoot(absRoot, absPath) {
+			matchedRoot = absRoot
 			break
 		}
 	}
-	if !allowed {
-		return "", nil, errors.New("local source path must be inside one of fileBridge.uploadRoots")
+	if matchedRoot == "" {
+		return nil, nil, "", errors.New("local source path must be inside one of fileBridge.uploadRoots")
 	}
-	info, err := os.Stat(resolved)
+
+	resolvedRoot, err := filepath.EvalSymlinks(matchedRoot)
 	if err != nil {
-		return "", nil, fmt.Errorf("stat local source path: %w", err)
+		return nil, nil, "", fmt.Errorf("resolve fileBridge upload root: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("resolve local source symlinks: %w", err)
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolved)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, nil, "", errors.New("local source path escapes fileBridge.uploadRoots")
+	}
+
+	// Open through os.OpenRoot to enforce kernel-level traversal/symlink safety.
+	rootDir, err := os.OpenRoot(resolvedRoot)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("open fileBridge upload root: %w", err)
+	}
+	file, openErr := rootDir.Open(rel)
+	_ = rootDir.Close()
+	if openErr != nil {
+		return nil, nil, "", fmt.Errorf("open local source path: %w", openErr)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, "", fmt.Errorf("stat local source path: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", nil, errors.New("local source path must reference a regular file")
+		_ = file.Close()
+		return nil, nil, "", errors.New("local source path must reference a regular file")
 	}
 	if info.Size() > h.cfg.maxUploadBytes() {
-		return "", nil, fmt.Errorf("local source file exceeds fileBridge maxUploadMiB (%d bytes)", h.cfg.maxUploadBytes())
+		_ = file.Close()
+		return nil, nil, "", fmt.Errorf("local source file exceeds fileBridge maxUploadMiB (%d bytes)", h.cfg.maxUploadBytes())
 	}
-	return resolved, info, nil
+	for _, blocked := range h.blockedPaths {
+		if pathWithinRoot(blocked, resolved) || samePath(blocked, resolved) {
+			_ = file.Close()
+			return nil, nil, "", errors.New("local source path points to a protected tunnel file")
+		}
+		if blockedInfo, statErr := os.Stat(blocked); statErr == nil && os.SameFile(info, blockedInfo) {
+			_ = file.Close()
+			return nil, nil, "", errors.New("local source path points to a protected tunnel file")
+		}
+	}
+	return file, info, filepath.Base(resolved), nil
 }
 
-func (h *fileBridgeHandler) sendBridgeRequest(ctx context.Context, method, path string, body []byte, incomingHeaders http.Header, rangeHeader string) (*http.Response, error) {
+func (h *fileBridgeHandler) sendBridgeRequest(ctx context.Context, method, path string, body []byte, host string, incomingHeaders http.Header, rangeHeader string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1"+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
+	req.Host = host
 	req.ContentLength = int64(len(body))
 	req.Header.Set("Content-Type", "application/json")
 	if authHdr := incomingHeaders.Get("Authorization"); authHdr != "" {
@@ -633,6 +681,50 @@ func (h *fileBridgeHandler) sendBridgeRequest(ctx context.Context, method, path 
 		req.Header.Set("Range", rangeHeader)
 	}
 	return h.rt.RoundTrip(req)
+}
+
+func isBridgeLoopbackHost(hostHeader string) bool {
+	host := strings.TrimSpace(hostHeader)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func resolveBridgeIdempotencyKey(args, meta map[string]any) (string, error) {
+	metaKey := ""
+	if meta != nil {
+		if raw, exists := meta["idempotency_key"]; exists && raw != nil {
+			text, ok := raw.(string)
+			if !ok {
+				return "", errors.New("idempotency_key metadata must be a string")
+			}
+			metaKey = strings.TrimSpace(text)
+		}
+	}
+	argKey := ""
+	if raw, exists := args["idempotency_key"]; exists {
+		text, ok := raw.(string)
+		if !ok || strings.TrimSpace(text) == "" {
+			return "", errors.New("idempotency_key must be a non-empty string")
+		}
+		argKey = strings.TrimSpace(text)
+	}
+	if metaKey != "" && argKey != "" && metaKey != argKey {
+		return "", errors.New("idempotency_key argument and request metadata must match")
+	}
+	if argKey != "" {
+		return argKey, nil
+	}
+	return metaKey, nil
 }
 
 func extractBridgeSourcePath(args map[string]any) (string, error) {
@@ -670,21 +762,28 @@ func decodeDownloadMeta(encoded string) (bridgeDownloadMeta, error) {
 	return meta, nil
 }
 
-func validResumeContentRange(header string, expectedStart int64) bool {
+func validResumeContentRange(header string, expectedStart, expectedTotal int64) bool {
 	header = strings.TrimSpace(header)
 	if !strings.HasPrefix(header, "bytes ") {
 		return false
 	}
 	spec := strings.TrimPrefix(header, "bytes ")
-	slash := strings.IndexByte(spec, '/')
-	if slash > 0 {
-		spec = spec[:slash]
+	rangePart := spec
+	if slash := strings.IndexByte(spec, '/'); slash > 0 {
+		rangePart = spec[:slash]
+		totalPart := strings.TrimSpace(spec[slash+1:])
+		if expectedTotal >= 0 && totalPart != "*" {
+			total, err := strconv.ParseInt(totalPart, 10, 64)
+			if err != nil || total != expectedTotal {
+				return false
+			}
+		}
 	}
-	dash := strings.IndexByte(spec, '-')
+	dash := strings.IndexByte(rangePart, '-')
 	if dash <= 0 {
 		return false
 	}
-	start, err := strconv.ParseInt(strings.TrimSpace(spec[:dash]), 10, 64)
+	start, err := strconv.ParseInt(strings.TrimSpace(rangePart[:dash]), 10, 64)
 	return err == nil && start == expectedStart
 }
 

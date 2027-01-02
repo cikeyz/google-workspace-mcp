@@ -209,9 +209,25 @@ func hostedMutationArgs(name string, args map[string]any) (map[string]any, bool)
 		if !onlyLegacyArgs(args, "to", "cc", "bcc", "subject", "body") {
 			return nil, false
 		}
-		copyCSV("to", "to")
-		copyCSV("cc", "cc")
-		copyCSV("bcc", "bcc")
+		copyAddresses := func(hostedName, legacyName string) bool {
+			raw := strings.TrimSpace(stringArg(args, legacyName, ""))
+			if raw == "" {
+				return true
+			}
+			parsed, err := mail.ParseAddressList(raw)
+			if err != nil || len(parsed) == 0 {
+				return false
+			}
+			out := make([]string, 0, len(parsed))
+			for _, addr := range parsed {
+				out = append(out, addr.Address)
+			}
+			result[hostedName] = out
+			return true
+		}
+		if !copyAddresses("to", "to") || !copyAddresses("cc", "cc") || !copyAddresses("bcc", "bcc") {
+			return nil, false
+		}
 		copyArg("subject", "subject")
 		copyArg("body", "body")
 	case "google_calendar_create":
@@ -311,11 +327,10 @@ func copyTaskDue(result, args map[string]any) bool {
 	if err != nil {
 		return false
 	}
-	result["scheduledDate"] = parsed.Format("2006-01-02")
-	result["scheduledTime"] = parsed.Format("15:04:05")
-	if zone := parsed.Location().String(); zone != "" && zone != "Local" {
-		result["timeZone"] = zone
-	}
+	utc := parsed.UTC()
+	result["scheduledDate"] = utc.Format("2006-01-02")
+	result["scheduledTime"] = utc.Format("15:04:05")
+	result["timeZone"] = "UTC"
 	return true
 }
 
@@ -1386,26 +1401,9 @@ func (d *Dispatcher) openUploadSource(args map[string]any) (uploadSource, string
 }
 
 func (d *Dispatcher) openUploadFile(path string) (uploadSource, error) {
-	resolved, _, maxBytes, err := d.validateUploadPath(path)
+	file, info, maxBytes, _, err := d.openValidatedUploadFile(path)
 	if err != nil {
 		return uploadSource{}, err
-	}
-	file, err := os.Open(resolved)
-	if err != nil {
-		return uploadSource{}, fmt.Errorf("open local_path: %w", err)
-	}
-	info, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return uploadSource{}, fmt.Errorf("stat local_path: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		_ = file.Close()
-		return uploadSource{}, errors.New("local_path must reference a regular file")
-	}
-	if info.Size() > maxBytes {
-		_ = file.Close()
-		return uploadSource{}, fmt.Errorf("local_path exceeds GOOGLE_UPLOAD_MAX_BYTES (%d bytes)", maxBytes)
 	}
 	digest := sha256.New()
 	written, err := io.Copy(digest, io.LimitReader(file, maxBytes+1))

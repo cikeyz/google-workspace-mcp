@@ -40,6 +40,10 @@ type Config struct {
 	RelayPort          int             `json:"relayPort"`
 	Forwards           []ForwardConfig `json:"forwards"`
 	Edges              []string        `json:"edges,omitempty"`
+
+	// ConfigPath is populated by LoadConfig and excluded from JSON serialization
+	// so the file bridge can block reading the tunnel config file itself.
+	ConfigPath string `json:"-"`
 }
 
 // ServiceSpec is the validated runtime configuration for one proxied service.
@@ -70,6 +74,7 @@ func LoadConfig(path string) (Config, string, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return Config{}, cfgDir, fmt.Errorf("parse config %s: %w", abs, err)
 	}
+	cfg.ConfigPath = abs
 	if err := cfg.normalizePaths(cfgDir); err != nil {
 		return Config{}, cfgDir, err
 	}
