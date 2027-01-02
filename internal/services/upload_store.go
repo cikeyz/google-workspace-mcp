@@ -395,7 +395,9 @@ func (s *UploadStore) Reconcile(activeOpIDs map[string]struct{}) {
 		}
 		meta, readErr := s.readMetaLocked(id)
 		if readErr != nil {
-			s.deleteLocked(id)
+			// Preserve unreadable entries through the orphan sweep so transient
+			// I/O or sharing errors never destroy a bound upload blob.
+			known[id] = struct{}{}
 			continue
 		}
 		if meta.OperationID == "" {

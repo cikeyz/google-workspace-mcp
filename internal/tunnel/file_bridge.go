@@ -323,10 +323,20 @@ func (h *fileBridgeHandler) handleDownload(w http.ResponseWriter, r *http.Reques
 		if expectedTotal < 0 {
 			expectedTotal = rangeTotal
 		}
-		n, copyErr := copyBoundedStream(writer, resumeResp.Body, maxBytes-written+1)
+		rangeLen := rangeEnd - written + 1
+		if written+rangeLen > maxBytes {
+			_ = resumeResp.Body.Close()
+			streamErr = fmt.Errorf("download exceeds maxDownloadMiB (%d bytes)", maxBytes)
+			break
+		}
+		n, copyErr := copyBoundedStream(writer, resumeResp.Body, rangeLen+1)
 		_ = resumeResp.Body.Close()
+		if n > rangeLen {
+			streamErr = fmt.Errorf("resumed range exceeded declared Content-Range length (%d > %d)", n, rangeLen)
+			break
+		}
 		written += n
-		if copyErr == nil && written != rangeEnd+1 {
+		if copyErr == nil && n != rangeLen {
 			streamErr = fmt.Errorf("resumed range ended at %d bytes, expected %d", written, rangeEnd+1)
 			continue
 		}

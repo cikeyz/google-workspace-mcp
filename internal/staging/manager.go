@@ -173,22 +173,23 @@ type CommitEnvelope struct {
 // Manager owns staged operations for one server instance. It is safe for
 // concurrent tool calls and preserves insertion order for review output.
 type Manager struct {
-	mu          sync.Mutex
-	operations  map[string]Operation
-	order       []string
-	idempotency map[string]idempotencyRecord
-	committing  map[string]bool
-	ttl         time.Duration
-	capacity    int
-	now         func() time.Time
-	nextID      func() string
-	auditPath   string
-	storePath   string
-	stateErr    error
-	policy      ApprovalPolicy
-	rehydrate   func(context.Context, Operation) (func(context.Context) (any, error), func(context.Context) error, error)
-	onRemove    func(Operation)
-	auditMu     sync.Mutex
+	mu             sync.Mutex
+	operations     map[string]Operation
+	order          []string
+	idempotency    map[string]idempotencyRecord
+	committing     map[string]bool
+	ttl            time.Duration
+	capacity       int
+	now            func() time.Time
+	nextID         func() string
+	auditPath      string
+	storePath      string
+	loadedFromDisk bool
+	stateErr       error
+	policy         ApprovalPolicy
+	rehydrate      func(context.Context, Operation) (func(context.Context) (any, error), func(context.Context) error, error)
+	onRemove       func(Operation)
+	auditMu        sync.Mutex
 }
 
 func New(ttl time.Duration, capacity int) *Manager {
@@ -286,13 +287,14 @@ func (m *Manager) SetOnRemove(fn func(Operation)) {
 	m.onRemove = fn
 }
 
-// HasDurableStore reports whether the manager is backed by a durable state
-// file that loaded cleanly. In-memory managers return false so they never
-// trigger destructive reconciliation against another process's upload blobs.
+// HasDurableStore reports whether the manager loaded an authoritative durable
+// state file from disk cleanly. In-memory, missing-file, or unreadable managers
+// return false so they never trigger destructive reconciliation against bound
+// upload blobs.
 func (m *Manager) HasDurableStore() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return strings.TrimSpace(m.storePath) != "" && m.stateErr == nil
+	return strings.TrimSpace(m.storePath) != "" && m.loadedFromDisk && m.stateErr == nil
 }
 
 // ActiveOperationIDs returns the set of operation IDs currently stored in the
@@ -918,6 +920,7 @@ func (m *Manager) loadState() {
 		m.stateErr = err
 		return
 	}
+	m.loadedFromDisk = true
 	if state.Version == 0 {
 		state.Version = 1
 	}
