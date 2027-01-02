@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v3.2.0 (2027-01-02) - Remote file transfer, native Go tunnel, and hardening
+
 - Added authenticated binary file transfer endpoints (`/files/download`,
   `/files/upload`, `/files/upload-and-stage`, `/files/tickets/`, and
   `/files/auth-check`) on the daemon plus an opt-in 1-RTT local `fileBridge` in

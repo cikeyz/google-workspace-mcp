@@ -24,7 +24,7 @@
 </p>
 
 > [!NOTE]
-> The current release is **Google Workspace MCP v3.1.1**, a native Go runtime
+> The current release is **Google Workspace MCP v3.2.0**, a native Go runtime
 > with 137 tools, 4 guided prompts, staged mutations, bounded read batching,
 > Streamable HTTP, and stdio compatibility. The recommended multi-client setup
 > is one T3 centralized registration named `google-workspace`.
@@ -246,7 +246,7 @@ when explicitly intended.
 
 ## Releases
 
-The current release is [Google Workspace MCP v3.1.1](docs/releases/v3.1.1.md).
+The current release is [Google Workspace MCP v3.2.0](docs/releases/v3.2.0.md).
 Release archives target Windows amd64, Linux amd64 and arm64, and macOS amd64
 and arm64. Each archive includes the binary, README, license, third-party
 notices, and SHA-256 checksum.

@@ -9,7 +9,10 @@ the third-party libraries linked into the Go runtime.
 | Dependency | Role | License or terms |
 | --- | --- | --- |
 | [Google API Go Client](https://github.com/googleapis/google-api-go-client) | Google Workspace REST clients | BSD-3-Clause, see `third_party/licenses/google-api-go-client-LICENSE.txt` |
+| [golang.org/x/crypto](https://cs.opensource.google/go/x/crypto) | Native SSH transport in `cmd/ssh-tunnel` | BSD-3-Clause, see `third_party/licenses/crypto-LICENSE.txt` |
+| [golang.org/x/net](https://cs.opensource.google/go/x/net) | WebSocket transport in `cmd/ssh-tunnel` | BSD-3-Clause, see `third_party/licenses/net-LICENSE.txt` |
 | [golang.org/x/oauth2](https://cs.opensource.google/go/x/oauth2) | OAuth 2.0 client support | BSD-3-Clause, see `third_party/licenses/oauth2-LICENSE.txt` |
+| [golang.org/x/sys](https://cs.opensource.google/go/x/sys) | Platform process priority and system calls | BSD-3-Clause, see `third_party/licenses/sys-LICENSE.txt` |
 | [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk) | MCP server and transport implementation | Apache-2.0 for new contributions, MIT for retained MIT contributions, and CC-BY-4.0 for documentation as described by the SDK license. See `third_party/licenses/mcp-go-sdk-LICENSE.txt`. |
 
 The Go module graph also contains transitive dependencies. Their module paths,
